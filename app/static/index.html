@@ -33,7 +33,7 @@
     dialog { width:min(650px,calc(100% - 26px)); padding:0; border:1px solid #3a4b3f; border-radius:10px; color:var(--text); background:var(--panel); box-shadow:0 20px 80px #000b; } dialog::backdrop { background:#050705b8; }
     .dialog-head { display:flex; align-items:start; justify-content:space-between; padding:20px 22px; border-bottom:1px solid var(--line); } .dialog-head h2 { font-size:17px; }.icon-close { padding:3px 8px; background:none; border:0; color:var(--muted); font-size:20px; }
     #server-form { padding:20px 22px 22px; } .import { padding:13px; background:#121612; border:1px solid var(--line); border-radius:7px; margin-bottom:18px; } .import summary { color:#c5d5c8; cursor:pointer; } .grid { display:grid; grid-template-columns:1fr 1fr; gap:14px; } .full { grid-column:1/-1; }
-    textarea { min-height:84px; resize:vertical; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12px; } .field-hint { color:var(--muted); font-size:11px; } .saved-env { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin-top:8px; color:var(--muted); font-size:11px; } .saved-env > span { width:100%; } .env-key { display:inline-flex; align-items:center; gap:4px; padding:3px 6px; border:1px solid var(--line); border-radius:5px; background:#121612; color:#c9d6cc; } .env-key input { width:auto; margin:0; accent-color:var(--danger); }
+    textarea { min-height:84px; resize:vertical; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12px; } .field-hint { color:var(--muted); font-size:11px; }
     .switch { display:flex; align-items:center; gap:8px; margin-top:16px; color:var(--muted); } .switch input { width:auto; accent-color:var(--green); } .actions { display:flex; justify-content:flex-end; gap:9px; margin-top:20px; } #notice { min-height:20px; margin:12px 0 0; color:var(--muted); } #notice.error { color:var(--danger); }
     @media (max-width:560px) { .shell { width:min(100% - 24px,1080px); } header { padding-top:18px; align-items:flex-start; } .header-actions { flex-direction:column-reverse; align-items:stretch; } .toolbar { align-items:start; flex-direction:column; } .grid { grid-template-columns:1fr; } .full { grid-column:auto; } .endpoint { flex-wrap:wrap; } code { flex-basis:100%; } .login-card { padding:24px; } }
   </style>
@@ -72,7 +72,7 @@
         <label><span>显示名称</span><input id="name" required maxlength="80" placeholder="例如 GitHub"></label>
         <label><span>运行时</span><select id="command"><option value="npx">npx（Node.js）</option><option value="uvx">uvx（Python）</option></select></label>
         <label class="full"><span>参数</span><textarea id="args" required placeholder="每行一个参数，例如：\n-y\n@modelcontextprotocol/server-github"></textarea><span class="field-hint">npx 的 <code>-y</code> 可写可不写，系统会自动补齐。</span></label>
-        <label class="full"><span>环境变量（可选）</span><textarea id="env" placeholder="API_KEY=...&#10;BASE_URL=https://api.example.com"></textarea><span class="field-hint" id="env-hint">KEY=value，每行一个；也兼容 JSON 对象。编辑时只填写要新增或替换的变量，未填写的变量会保留。</span><div class="saved-env" id="existing-env" hidden></div></label>
+        <label class="full"><span>环境变量（可选）</span><textarea id="env" placeholder="API_KEY=...&#10;BASE_URL=https://api.example.com"></textarea><span class="field-hint" id="env-hint">KEY=value，每行一个；也兼容 JSON 对象。编辑时会回显完整配置，保存时以表单内容为准。</span></label>
       </div>
       <label class="switch"><input id="stateful" type="checkbox"><span>需要保持 MCP 会话</span></label>
       <div class="actions"><button class="secondary" type="button" id="cancel">取消</button><button class="primary" id="save-server" type="submit">创建并启动</button></div>
@@ -85,17 +85,11 @@
     let editing = null;
     const setNotice = (text = '', error = false) => { notice.textContent = text; notice.classList.toggle('error', error); };
     const setLoginNotice = (text = '') => { loginNotice.textContent = text; };
-    const renderExistingEnv = (keys = []) => {
-      const holder = $('existing-env'); holder.replaceChildren(); holder.hidden = !keys.length;
-      if (!keys.length) return;
-      const intro = document.createElement('span'); intro.textContent = '已保存变量（值不会显示）；勾选后删除：'; holder.append(intro);
-      for (const key of keys) { const item = document.createElement('span'); item.className = 'env-key'; const input = document.createElement('input'); input.type = 'checkbox'; input.value = key; input.setAttribute('aria-label', `删除 ${key}`); item.append(input, document.createTextNode(key)); holder.append(item); }
-    };
     const openCreate = () => {
-      editing = null; $('server-form').reset(); $('import-json').value = ''; $('import-section').hidden = false; $('dialog-title').textContent = '新增 MCP 服务'; $('dialog-subtitle').textContent = '创建后会得到专属的远程 Streamable HTTP 地址。'; $('env-hint').textContent = 'KEY=value，每行一个；也兼容 JSON 对象。创建时会写入所有填写的变量。'; $('save-server').textContent = '创建并启动'; renderExistingEnv(); dialog.showModal(); $('name').focus();
+      editing = null; $('server-form').reset(); $('import-json').value = ''; $('import-section').hidden = false; $('dialog-title').textContent = '新增 MCP 服务'; $('dialog-subtitle').textContent = '创建后会得到专属的远程 Streamable HTTP 地址。'; $('env-hint').textContent = 'KEY=value，每行一个；也兼容 JSON 对象。创建时会写入全部表单内容。'; $('save-server').textContent = '创建并启动'; dialog.showModal(); $('name').focus();
     };
     const openEdit = (item) => {
-      editing = item; $('server-form').reset(); $('name').value = item.name; $('command').value = item.runtime; $('args').value = item.arguments.join('\n'); $('stateful').checked = item.stateful; $('env').value = ''; $('import-section').hidden = true; $('dialog-title').textContent = '编辑 MCP 服务'; $('dialog-subtitle').textContent = `地址保持不变：/${item.slug}/mcp。新配置验证成功后才会切换。`; $('env-hint').textContent = 'KEY=value，每行一个；只填写要新增或替换的变量，未填写的变量会保留。'; $('save-server').textContent = '验证并更新'; renderExistingEnv(item.env_keys || []); dialog.showModal(); $('name').focus();
+      editing = item; $('server-form').reset(); $('name').value = item.name; $('command').value = item.runtime; $('args').value = item.arguments.join('\n'); $('stateful').checked = item.stateful; $('env').value = Object.entries(item.environment || {}).map(([key, value]) => `${key}=${value}`).join('\n'); $('import-section').hidden = true; $('dialog-title').textContent = '编辑 MCP 服务'; $('dialog-subtitle').textContent = `地址保持不变：/${item.slug}/mcp。新配置验证成功后才会切换。`; $('env-hint').textContent = 'KEY=value，每行一个；完整配置已回显，保存时以表单内容为准。'; $('save-server').textContent = '验证并更新'; dialog.showModal(); $('name').focus();
     };
     const showLogin = () => { if (dialog.open) dialog.close(); appShell.hidden = true; appShell.setAttribute('aria-hidden', 'true'); loginShell.hidden = false; $('login-password').value = ''; setLoginNotice(); $('login-username').focus(); };
     const showPanel = () => { loginShell.hidden = true; appShell.hidden = false; appShell.setAttribute('aria-hidden', 'false'); };
@@ -133,7 +127,7 @@
     $('open-create').onclick = openCreate;
     $('close-dialog').onclick = closeDialog; $('cancel').onclick = closeDialog;
     $('apply-import').onclick = () => { try { let config = JSON.parse($('import-json').value); if (config.mcpServers) { const entries = Object.entries(config.mcpServers); if (entries.length !== 1) throw new Error('请一次导入一个 mcpServers 条目'); const [name, value] = entries[0]; config = {...value, name: config.name || name}; } if (!config.command || !Array.isArray(config.args)) throw new Error('需要 command 和 args 字段'); $('name').value = config.name || $('name').value; $('command').value = config.command; $('args').value = config.args.join('\n'); $('env').value = Object.entries(config.env || {}).map(([key, value]) => `${key}=${value}`).join('\n'); setNotice('配置已填入表单。'); } catch (error) { setNotice(error.message, true); } };
-    $('server-form').onsubmit = async (event) => { event.preventDefault(); const current = editing; const payload = {name:$('name').value, command:$('command').value, args:$('args').value.split('\n').map(v => v.trim()).filter(Boolean), env:$('env').value, stateful:$('stateful').checked}; if (current) payload.remove_env = [...$('existing-env').querySelectorAll('input:checked')].map(input => input.value); try { const result = await request(current ? `api/servers/${current.slug}` : 'api/servers', { method: current ? 'PATCH' : 'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload) }); closeDialog(); setNotice(current ? `已更新 ${result.name}，地址保持不变。` : `已启动 ${result.name}：${result.endpoint}`); await load(); } catch (error) { if (!error.unauthenticated) setNotice(error.message, true); } };
+    $('server-form').onsubmit = async (event) => { event.preventDefault(); const current = editing; const payload = {name:$('name').value, command:$('command').value, args:$('args').value.split('\n').map(v => v.trim()).filter(Boolean), env:$('env').value, stateful:$('stateful').checked}; try { const result = await request(current ? `api/servers/${current.slug}` : 'api/servers', { method: current ? 'PATCH' : 'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload) }); closeDialog(); setNotice(current ? `已更新 ${result.name}，地址保持不变。` : `已启动 ${result.name}：${result.endpoint}`); await load(); } catch (error) { if (!error.unauthenticated) setNotice(error.message, true); } };
     load();
   </script>
 </body>

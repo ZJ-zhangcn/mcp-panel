@@ -74,8 +74,7 @@ class UpdateServerRequest(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     command: str
     args: list[str] = Field(min_length=1, max_length=64)
-    env: dict[str, str] | str | None = None
-    remove_env: list[str] = Field(default_factory=list, max_length=64)
+    env: dict[str, str] | str = Field(default_factory=dict)
     stateful: bool = False
 
 
@@ -234,19 +233,12 @@ def build_spec(payload: CreateServerRequest) -> ServerSpec:
 
 
 def build_updated_spec(payload: UpdateServerRequest, existing: ServerSpec) -> ServerSpec:
-    environment = dict(existing.environment)
-    if payload.env is not None:
-        environment.update(parse_environment(payload.env))
-    for key in payload.remove_env:
-        if not ENVIRONMENT_KEY_RE.fullmatch(key):
-            raise ValueError("环境变量名格式不正确")
-        environment.pop(key, None)
     return build_server_spec(
         name=payload.name,
         slug=existing.slug,
         command=payload.command,
         args=payload.args,
-        environment=environment,
+        environment=parse_environment(payload.env),
         stateful=payload.stateful,
     )
 
@@ -378,7 +370,7 @@ def public_server(spec: ServerSpec, status: str) -> dict[str, Any]:
         "slug": spec.slug,
         "runtime": spec.runtime,
         "arguments": spec.arguments,
-        "env_keys": sorted(spec.environment),
+        "environment": spec.environment,
         "stateful": spec.stateful,
         "status": status,
         "endpoint": f"{PUBLIC_ORIGIN}/{spec.slug}/mcp",

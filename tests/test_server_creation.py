@@ -104,8 +104,7 @@ def test_imported_npx_config_becomes_an_isolated_streamable_http_service(tmp_pat
     created = response.json()
     assert created["slug"] == "github"
     assert created["endpoint"] == "https://mcp.942645.xyz/github/mcp"
-    assert created["env_keys"] == ["GITHUB_PERSONAL_ACCESS_TOKEN"]
-    assert "secret-value" not in response.text
+    assert created["environment"] == {"GITHUB_PERSONAL_ACCESS_TOKEN": "secret-value"}
 
     spec, launch = runtime.launches[0]
     assert spec.runtime == "npx"
@@ -185,16 +184,17 @@ def test_chinese_display_name_gets_a_stable_url_slug(tmp_path):
     assert server["endpoint"].endswith(f"/{server['slug']}/mcp")
 
 
-def test_panel_lists_and_deletes_a_service_without_returning_its_secret(tmp_path):
+def test_panel_lists_full_environment_to_an_authenticated_administrator(tmp_path):
     runtime = FakeRuntime()
-    client = authenticated_client(make_app(tmp_path, runtime))
+    app = make_app(tmp_path, runtime)
+    client = authenticated_client(app)
     created = client.post(
         "/api/servers",
         json={
             "name": "Private notes",
             "command": "npx",
             "args": ["-y", "notes-mcp"],
-            "env": {"NOTES_TOKEN": "never-return-this"},
+            "env": {"NOTES_TOKEN": "return-this-to-admin"},
         },
     )
     assert created.status_code == 201
@@ -202,8 +202,10 @@ def test_panel_lists_and_deletes_a_service_without_returning_its_secret(tmp_path
     listed = client.get("/api/servers")
     assert listed.status_code == 200
     servers_by_slug = {server["slug"]: server for server in listed.json()}
-    assert servers_by_slug["private-notes"]["env_keys"] == ["NOTES_TOKEN"]
-    assert "never-return-this" not in listed.text
+    assert servers_by_slug["private-notes"]["environment"] == {"NOTES_TOKEN": "return-this-to-admin"}
+
+    anonymous = browser_client(app).get("/api/servers")
+    assert anonymous.status_code == 401
 
     deleted = client.delete("/api/servers/private-notes")
     assert deleted.status_code == 204
@@ -211,7 +213,7 @@ def test_panel_lists_and_deletes_a_service_without_returning_its_secret(tmp_path
     assert client.get("/api/servers").json() == []
 
 
-def test_panel_edits_a_service_without_returning_or_requiring_existing_secret_values(tmp_path):
+def test_panel_edits_a_service_with_a_full_visible_environment_replacement(tmp_path):
     runtime = FakeRuntime()
     client = authenticated_client(make_app(tmp_path, runtime))
     created = client.post(
@@ -232,7 +234,6 @@ def test_panel_edits_a_service_without_returning_or_requiring_existing_secret_va
             "command": "uvx",
             "args": ["notes-mcp", "--safe-mode"],
             "env": "NOTES_TOKEN=replaced-secret\nADDED_TOKEN=new-secret",
-            "remove_env": ["REMOVE_ME"],
             "stateful": True,
         },
     )
@@ -241,10 +242,7 @@ def test_panel_edits_a_service_without_returning_or_requiring_existing_secret_va
     assert updated.json()["name"] == "Private notes v2"
     assert updated.json()["slug"] == "private-notes"
     assert updated.json()["endpoint"] == "https://mcp.942645.xyz/private-notes/mcp"
-    assert updated.json()["env_keys"] == ["ADDED_TOKEN", "NOTES_TOKEN"]
-    assert "old-secret" not in updated.text
-    assert "replaced-secret" not in updated.text
-    assert "new-secret" not in updated.text
+    assert updated.json()["environment"] == {"NOTES_TOKEN": "replaced-secret", "ADDED_TOKEN": "new-secret"}
 
     spec, launch = runtime.replacements[0]
     assert spec.slug == "private-notes"
@@ -255,9 +253,7 @@ def test_panel_edits_a_service_without_returning_or_requiring_existing_secret_va
 
     listed = client.get("/api/servers")
     assert listed.json()[0]["name"] == "Private notes v2"
-    assert "old-secret" not in listed.text
-    assert "replaced-secret" not in listed.text
-    assert "new-secret" not in listed.text
+    assert listed.json()[0]["environment"] == {"NOTES_TOKEN": "replaced-secret", "ADDED_TOKEN": "new-secret"}
 
 
 def test_panel_keeps_the_old_configuration_when_an_edit_candidate_fails(tmp_path):
@@ -280,7 +276,7 @@ def test_panel_keeps_the_old_configuration_when_an_edit_candidate_fails(tmp_path
     listed = client.get("/api/servers").json()
     assert listed[0]["name"] == "Stable service"
     assert listed[0]["arguments"] == ["stable-mcp"]
-    assert "old-secret" not in client.get("/api/servers").text
+    assert listed[0]["environment"] == {"TOKEN": "old-secret"}
 
 
 def test_panel_has_no_platform_owned_services_and_allows_frontend_managed_grok(tmp_path):
@@ -338,13 +334,16 @@ def test_panel_page_keeps_service_cards_to_name_address_and_actions(tmp_path):
     assert 'id="refresh"' not in page.text
 
 
-def test_panel_page_exposes_secure_editing_for_existing_services(tmp_path):
+def test_panel_page_edits_full_environment_values_for_existing_services(tmp_path):
     page = browser_client(make_app(tmp_path, FakeRuntime())).get("/")
 
     assert "编辑 MCP 服务" in page.text
     assert "current ? 'PATCH' : 'POST'" in page.text
-    assert "remove_env" in page.text
-    assert "值不会显示" in page.text
+    assert "item.environment" in page.text
+    assert "Object.entries(item.environment || {})" in page.text
+    assert "表单内容为准" in page.text
+    assert "remove_env" not in page.text
+    assert "值不会显示" not in page.text
 
 
 def test_panel_page_accepts_key_value_environment_lines(tmp_path):
