@@ -312,6 +312,8 @@ def build_sse_launch(spec: ServerSpec) -> Launch:
             "/message",
             "--baseUrl",
             f"{PUBLIC_ORIGIN}/{spec.slug}/{spec.access_key}",
+            "--logLevel",
+            "none",
             "--healthEndpoint",
             "/healthz",
         ],

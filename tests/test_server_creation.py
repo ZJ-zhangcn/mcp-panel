@@ -162,6 +162,8 @@ def test_imported_npx_config_becomes_an_isolated_streamable_http_service(tmp_pat
         "/message",
         "--baseUrl",
         created["sse_endpoint"].removesuffix("/sse"),
+        "--logLevel",
+        "none",
         "--healthEndpoint",
         "/healthz",
     ]
