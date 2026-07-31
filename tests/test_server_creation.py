@@ -172,14 +172,47 @@ def test_panel_lists_and_deletes_a_service_without_returning_its_secret(tmp_path
 
     listed = client.get("/api/servers")
     assert listed.status_code == 200
-    assert listed.json()[0]["slug"] == "private-notes"
-    assert listed.json()[0]["env_keys"] == ["NOTES_TOKEN"]
+    servers_by_slug = {server["slug"]: server for server in listed.json()}
+    assert servers_by_slug["private-notes"]["env_keys"] == ["NOTES_TOKEN"]
     assert "never-return-this" not in listed.text
 
     deleted = client.delete("/api/servers/private-notes")
     assert deleted.status_code == 204
     assert runtime.removed == ["private-notes"]
-    assert client.get("/api/servers").json() == []
+    assert [server["slug"] for server in client.get("/api/servers").json()] == ["grok-search"]
+
+
+def test_panel_lists_grok_search_as_a_read_only_builtin_service(tmp_path):
+    runtime = FakeRuntime()
+    client = authenticated_client(make_app(tmp_path, runtime))
+
+    listed = client.get("/api/servers")
+
+    assert listed.status_code == 200
+    assert listed.json() == [
+        {
+            "name": "Grok Search",
+            "slug": "grok-search",
+            "runtime": "内置服务",
+            "arguments": [],
+            "env_keys": [],
+            "stateful": False,
+            "status": "已接入",
+            "endpoint": "https://mcp.942645.xyz/grok-search/mcp",
+            "managed": False,
+        }
+    ]
+
+    duplicate = client.post(
+        "/api/servers",
+        json={"name": "Grok Search", "command": "npx", "args": ["-y", "other-search-mcp"]},
+    )
+    assert duplicate.status_code == 409
+    assert runtime.launches == []
+
+    deleted = client.delete("/api/servers/grok-search")
+    assert deleted.status_code == 403
+    assert runtime.removed == []
 
 
 def test_panel_page_is_served(tmp_path):
@@ -189,6 +222,13 @@ def test_panel_page_is_served(tmp_path):
     assert "MCP 服务台" in response.text
     assert "导入配置" in response.text
     assert 'id="login-form"' in response.text
+
+
+def test_panel_page_marks_builtin_services_as_read_only(tmp_path):
+    page = browser_client(make_app(tmp_path, FakeRuntime())).get("/")
+
+    assert "item.managed === false" in page.text
+    assert "平台内置 · 只读服务" in page.text
 
 
 def test_panel_can_verify_the_actual_mcp_contract_for_a_service(tmp_path):

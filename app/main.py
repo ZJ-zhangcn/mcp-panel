@@ -25,6 +25,19 @@ PUBLIC_ORIGIN = "https://mcp.942645.xyz"
 NPX_IMAGE = "supercorp/supergateway:3.4.3"
 UVX_IMAGE = "supercorp/supergateway:3.4.3-uvx"
 SLUG_RE = re.compile(r"^[a-z][a-z0-9-]{0,47}$")
+BUILTIN_SERVERS = {
+    "grok-search": {
+        "name": "Grok Search",
+        "slug": "grok-search",
+        "runtime": "内置服务",
+        "arguments": [],
+        "env_keys": [],
+        "stateful": False,
+        "status": "已接入",
+        "endpoint": "https://mcp.942645.xyz/grok-search/mcp",
+        "managed": False,
+    }
+}
 
 
 @dataclass(frozen=True)
@@ -272,6 +285,7 @@ def public_server(spec: ServerSpec, status: str) -> dict[str, Any]:
         "stateful": spec.stateful,
         "status": status,
         "endpoint": f"{PUBLIC_ORIGIN}/{spec.slug}/mcp",
+        "managed": True,
     }
 
 
@@ -323,6 +337,8 @@ def create_app(
             spec = build_spec(payload)
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
+        if spec.slug in BUILTIN_SERVERS:
+            raise HTTPException(status_code=409, detail="该名称已被内置服务占用")
         try:
             runtime.ensure_network()
             status = runtime.start(spec, build_launch(spec))
@@ -334,7 +350,8 @@ def create_app(
     @app.get("/api/servers")
     def list_servers(request: Request) -> list[dict[str, Any]]:
         require_admin(request)
-        return [public_server(spec, runtime.status(spec.slug)) for spec, _ in store.list()]
+        managed_servers = [public_server(spec, runtime.status(spec.slug)) for spec, _ in store.list()]
+        return [*BUILTIN_SERVERS.values(), *managed_servers]
 
     @app.post("/api/servers/{slug}/verify")
     def verify_server(slug: str, request: Request) -> dict[str, Any]:
@@ -349,6 +366,8 @@ def create_app(
     @app.delete("/api/servers/{slug}", status_code=204)
     def delete_server(slug: str, request: Request) -> None:
         require_admin(request)
+        if slug in BUILTIN_SERVERS:
+            raise HTTPException(status_code=403, detail="内置服务不可删除")
         if not SLUG_RE.fullmatch(slug) or not store.delete(slug):
             raise HTTPException(status_code=404, detail="服务不存在")
         runtime.remove(slug)
