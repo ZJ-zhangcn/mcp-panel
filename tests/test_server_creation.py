@@ -219,7 +219,7 @@ def test_panel_lists_grok_search_as_a_read_only_builtin_service(tmp_path):
             "arguments": [],
             "env_keys": [],
             "stateful": False,
-            "status": "已接入",
+            "status": "running",
             "endpoint": "https://mcp.942645.xyz/grok-search/mcp",
             "managed": False,
         }
@@ -237,6 +237,39 @@ def test_panel_lists_grok_search_as_a_read_only_builtin_service(tmp_path):
     assert runtime.removed == []
 
 
+def test_panel_checks_builtin_grok_through_the_managed_runtime(tmp_path):
+    runtime = FakeRuntime()
+    client = authenticated_client(make_app(tmp_path, runtime))
+
+    listed = client.get("/api/servers")
+    grok = next(server for server in listed.json() if server["slug"] == "grok-search")
+    verified = client.post("/api/servers/grok-search/verify")
+
+    assert grok["managed"] is False
+    assert grok["status"] == "running"
+    assert verified.status_code == 200
+    assert verified.json() == {"status": "ready", "tool_count": 3}
+    assert runtime.verifications == ["grok-search"]
+
+
+def test_grok_proxy_forwards_only_its_gateway_injected_upstream_keys():
+    from app.main import forwarded_mcp_headers
+
+    request_headers = {
+        "Accept": "application/json",
+        "X-Grok-Api-Key": "gateway-only-grok-key",
+        "X-Tavily-Api-Key": "gateway-only-tavily-key",
+        "Authorization": "Basic client-credential",
+    }
+
+    assert forwarded_mcp_headers("grok-search", request_headers) == {
+        "Accept": "application/json",
+        "X-Grok-Api-Key": "gateway-only-grok-key",
+        "X-Tavily-Api-Key": "gateway-only-tavily-key",
+    }
+    assert forwarded_mcp_headers("github", request_headers) == {"Accept": "application/json"}
+
+
 def test_panel_page_is_served(tmp_path):
     response = browser_client(make_app(tmp_path, FakeRuntime())).get("/")
 
@@ -250,7 +283,13 @@ def test_panel_page_marks_builtin_services_as_read_only(tmp_path):
     page = browser_client(make_app(tmp_path, FakeRuntime())).get("/")
 
     assert "item.managed === false" in page.text
-    assert "平台内置 · 只读服务" in page.text
+    assert "面板内置 · 受保护服务" in page.text
+
+
+def test_panel_page_allows_builtin_verification_without_a_delete_control(tmp_path):
+    page = browser_client(make_app(tmp_path, FakeRuntime())).get("/")
+
+    assert "controls.append(verify, readonly)" in page.text
 
 
 def test_panel_page_accepts_key_value_environment_lines(tmp_path):

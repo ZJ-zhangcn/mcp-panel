@@ -13,7 +13,7 @@ import subprocess
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Mapping, Protocol
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, StreamingResponse
@@ -34,10 +34,14 @@ BUILTIN_SERVERS = {
         "arguments": [],
         "env_keys": [],
         "stateful": False,
-        "status": "已接入",
+        "status": "运行状态未知",
         "endpoint": "https://mcp.942645.xyz/grok-search/mcp",
         "managed": False,
     }
+}
+MCP_PROXY_HEADERS = {"accept", "content-type", "mcp-session-id", "last-event-id"}
+BUILTIN_PROXY_HEADERS = {
+    "grok-search": {"x-grok-api-key", "x-tavily-api-key"},
 }
 
 
@@ -319,6 +323,17 @@ def public_server(spec: ServerSpec, status: str) -> dict[str, Any]:
     }
 
 
+def public_builtin_server(slug: str, runtime: Runtime) -> dict[str, Any]:
+    server = dict(BUILTIN_SERVERS[slug])
+    server["status"] = runtime.status(slug)
+    return server
+
+
+def forwarded_mcp_headers(slug: str, request_headers: Mapping[str, str]) -> dict[str, str]:
+    allowed = MCP_PROXY_HEADERS | BUILTIN_PROXY_HEADERS.get(slug, set())
+    return {name: value for name, value in request_headers.items() if name.lower() in allowed}
+
+
 def create_app(
     *,
     db_path: Path,
@@ -381,12 +396,13 @@ def create_app(
     def list_servers(request: Request) -> list[dict[str, Any]]:
         require_admin(request)
         managed_servers = [public_server(spec, runtime.status(spec.slug)) for spec, _ in store.list()]
-        return [*BUILTIN_SERVERS.values(), *managed_servers]
+        builtins = [public_builtin_server(slug, runtime) for slug in BUILTIN_SERVERS]
+        return [*builtins, *managed_servers]
 
     @app.post("/api/servers/{slug}/verify")
     def verify_server(slug: str, request: Request) -> dict[str, Any]:
         require_admin(request)
-        if not SLUG_RE.fullmatch(slug) or not store.exists(slug):
+        if not SLUG_RE.fullmatch(slug) or (slug not in BUILTIN_SERVERS and not store.exists(slug)):
             raise HTTPException(status_code=404, detail="服务不存在")
         try:
             return runtime.verify(slug)
@@ -404,13 +420,9 @@ def create_app(
 
     @app.api_route("/proxy/{slug}/mcp", methods=["GET", "POST", "DELETE"])
     async def proxy_mcp(slug: str, request: Request) -> StreamingResponse:
-        if not SLUG_RE.fullmatch(slug) or not store.exists(slug):
+        if not SLUG_RE.fullmatch(slug) or (slug not in BUILTIN_SERVERS and not store.exists(slug)):
             raise HTTPException(status_code=404, detail="服务不存在")
-        forwarded_headers = {
-            name: value
-            for name, value in request.headers.items()
-            if name.lower() in {"accept", "content-type", "mcp-session-id", "last-event-id"}
-        }
+        forwarded_headers = forwarded_mcp_headers(slug, request.headers)
         client = httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=10.0))
         try:
             upstream = await client.send(

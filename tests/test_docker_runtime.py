@@ -70,3 +70,11 @@ def test_docker_runtime_defers_docker_connection_until_an_action(monkeypatch):
     DockerRuntime()
 
     assert connected is False
+
+
+def test_docker_runtime_uses_grok_native_http_port_for_its_managed_target():
+    from app.runtime import DockerRuntime
+
+    runtime = DockerRuntime()
+
+    assert runtime.target("grok-search") == "http://mcp-managed-grok-search:8080"

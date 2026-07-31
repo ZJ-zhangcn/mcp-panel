@@ -63,7 +63,8 @@ class DockerRuntime:
             return "missing"
 
     def target(self, slug: str) -> str:
-        return f"http://{self.container_name(slug)}:8000"
+        port = 8080 if slug == "grok-search" else 8000
+        return f"http://{self.container_name(slug)}:{port}"
 
     @staticmethod
     def _decode_jsonrpc(response: httpx.Response) -> dict[str, Any]:
