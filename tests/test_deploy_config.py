@@ -14,7 +14,7 @@ def test_admin_route_uses_the_embedded_login_instead_of_nginx_basic_auth():
 def test_every_mcp_uses_a_service_key_url_without_basic_auth_headers():
     source = Path("deploy/mcp.942645.xyz.conf").read_text()
     key_route = re.search(
-        r'location ~ "\^/\(\?<mcp_name>\[a-z\]\[a-z0-9-\]\{0,47\}\)/\(\?<mcp_access>\[A-Za-z0-9_-\]\{32\}\)/mcp\$" \{(?P<body>.*?)\n    \}',
+        r'location ~ "\^/\(\?<mcp_name>\[a-z\]\[a-z0-9-\]\{0,47\}\)/\(\?<mcp_access>\[A-Za-z0-9_-\]\{32\}\)/\(\?<mcp_transport>mcp\|sse\|message\)\$" \{(?P<body>.*?)\n    \}',
         source,
         re.DOTALL,
     )
@@ -23,10 +23,17 @@ def test_every_mcp_uses_a_service_key_url_without_basic_auth_headers():
     assert key_route, "missing service-key MCP route"
     assert "auth_basic" not in key_route.group("body")
     assert "proxy_set_header X-MCP-Access-Key $mcp_access;" in key_route.group("body")
-    assert "proxy_pass http://127.0.0.1:18181/proxy/$mcp_name/mcp$is_args$args;" in key_route.group("body")
-    assert 'location ~ "^/(?<mcp_name>[a-z][a-z0-9-]{0,47})/mcp$"' in source
+    assert "proxy_pass http://127.0.0.1:18181/proxy/$mcp_name/$mcp_transport$is_args$args;" in key_route.group("body")
+    assert 'location ~ "^/(?<mcp_name>[a-z][a-z0-9-]{0,47})/(?<mcp_transport>mcp|sse|message)$"' in source
     assert 'auth_basic "MCP Gateway";' in source
-    assert "proxy_pass http://127.0.0.1:18181/proxy/$mcp_name/mcp$is_args$args;" in source
+    assert "proxy_pass http://127.0.0.1:18181/proxy/$mcp_name/$mcp_transport$is_args$args;" in source
+
+
+def test_nginx_exposes_only_mcp_and_sse_protocol_paths_for_service_key_urls():
+    source = Path("deploy/mcp.942645.xyz.conf").read_text()
+
+    assert "(?<mcp_transport>mcp|sse|message)" in source
+    assert "proxy_pass http://127.0.0.1:18181/proxy/$mcp_name/$mcp_transport$is_args$args;" in source
 
 
 def test_panel_does_not_mount_the_removed_grok_gateway_header_file():

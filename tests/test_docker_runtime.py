@@ -40,9 +40,14 @@ def test_docker_runtime_creates_an_isolated_restartable_mcp_container():
         command=["--stdio", "npx -y @modelcontextprotocol/server-github"],
         environment={"GITHUB_TOKEN": "private"},
     )
+    sse_launch = Launch(
+        image="supercorp/supergateway:3.4.3",
+        command=["--stdio", "npx -y @modelcontextprotocol/server-github", "--outputTransport", "sse"],
+        environment={"GITHUB_TOKEN": "private"},
+    )
 
     runtime.ensure_network()
-    status = runtime.start(spec, launch)
+    status = runtime.start(spec, launch, sse_launch)
 
     assert status == "starting"
     assert client.networks.created == [("mcp-managed", "bridge")]
@@ -52,7 +57,13 @@ def test_docker_runtime_creates_an_isolated_restartable_mcp_container():
     assert options["network"] == "mcp-managed"
     assert options["restart_policy"] == {"Name": "unless-stopped"}
     assert options["labels"]["mcp-panel.slug"] == "github"
+    assert options["labels"]["mcp-panel.transport"] == "streamable-http"
     assert options["environment"] == {"GITHUB_TOKEN": "private"}
+    sse_image, sse_options = client.containers.runs[1]
+    assert sse_image == sse_launch.image
+    assert sse_options["name"] == "mcp-managed-github-sse"
+    assert sse_options["labels"]["mcp-panel.transport"] == "sse"
+    assert sse_options["environment"] == {"GITHUB_TOKEN": "private"}
 
 
 def test_docker_runtime_defers_docker_connection_until_an_action(monkeypatch):
@@ -79,6 +90,7 @@ def test_docker_runtime_uses_the_standard_http_port_for_every_panel_managed_serv
 
     assert runtime.target("grok-search") == "http://mcp-managed-grok-search:8000"
     assert runtime.target("github") == "http://mcp-managed-github:8000"
+    assert runtime.sse_target("github") == "http://mcp-managed-github-sse:8000"
 
 
 def test_docker_runtime_exposes_safe_tool_summaries_for_the_panel():
@@ -105,7 +117,8 @@ def test_docker_runtime_verifies_a_candidate_before_replacing_a_running_service(
     from app.runtime import DockerRuntime
 
     class Container:
-        def __init__(self, name):
+        def __init__(self, containers, name):
+            self.containers = containers
             self.name = name
             self.status = "running"
             self.renamed = []
@@ -116,28 +129,32 @@ def test_docker_runtime_verifies_a_candidate_before_replacing_a_running_service(
 
         def rename(self, name):
             self.renamed.append(name)
+            self.containers.by_name.pop(self.name, None)
             self.name = name
+            self.containers.by_name[name] = self
 
         def remove(self, force):
             assert force is True
             self.removed = True
+            self.containers.by_name.pop(self.name, None)
 
     class Containers:
         def __init__(self):
-            self.old = Container("mcp-managed-github")
-            self.candidate = None
+            self.by_name = {}
+            self.old = Container(self, "mcp-managed-github")
+            self.old_sse = Container(self, "mcp-managed-github-sse")
+            self.by_name = {self.old.name: self.old, self.old_sse.name: self.old_sse}
             self.runs = []
 
         def run(self, image, **kwargs):
             self.runs.append((image, kwargs))
-            self.candidate = Container(kwargs["name"])
-            return self.candidate
+            candidate = Container(self, kwargs["name"])
+            self.by_name[candidate.name] = candidate
+            return candidate
 
         def get(self, name):
-            if name == "mcp-managed-github" and self.candidate and self.candidate.name == name:
-                return self.candidate
-            if name == "mcp-managed-github":
-                return self.old
+            if name in self.by_name:
+                return self.by_name[name]
             raise __import__("docker").errors.NotFound("missing")
 
     class Client:
@@ -150,12 +167,17 @@ def test_docker_runtime_verifies_a_candidate_before_replacing_a_running_service(
     monkeypatch.setattr(runtime, "_verify_target", lambda target: checked.append(target) or {"status": "ready"})
     spec = ServerSpec("GitHub", "github", "npx", ["github-mcp"], {"TOKEN": "new"})
     launch = Launch("supercorp/supergateway:3.4.3", ["--stdio", "npx -y github-mcp"], {"TOKEN": "new"})
+    sse_launch = Launch("supercorp/supergateway:3.4.3", ["--stdio", "npx -y github-mcp", "--outputTransport", "sse"], {"TOKEN": "new"})
 
-    status = runtime.replace(spec, launch)
+    status = runtime.replace(spec, launch, sse_launch)
 
     assert status == "running"
     assert client.containers.runs[0][1]["name"].startswith("mcp-managed-github-candidate-")
+    assert client.containers.runs[1][1]["name"].startswith("mcp-managed-github-sse-candidate-")
     assert checked == [f"http://{client.containers.runs[0][1]['name']}:8000"]
     assert client.containers.old.renamed[0].startswith("mcp-managed-github-previous-")
     assert client.containers.old.removed is True
-    assert client.containers.candidate.name == "mcp-managed-github"
+    assert client.containers.old_sse.renamed[0].startswith("mcp-managed-github-sse-previous-")
+    assert client.containers.old_sse.removed is True
+    assert client.containers.by_name["mcp-managed-github"].name == "mcp-managed-github"
+    assert client.containers.by_name["mcp-managed-github-sse"].name == "mcp-managed-github-sse"

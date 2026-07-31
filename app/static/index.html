@@ -48,17 +48,17 @@
 
   <div class="shell" id="app-shell" hidden aria-hidden="true">
     <header>
-      <div class="brand"><span class="brand-mark" aria-hidden="true"></span><div><h1>MCP 服务台</h1><p class="subtitle">把 npx / uvx MCP 托管为远程 Streamable HTTP</p></div></div>
+      <div class="brand"><span class="brand-mark" aria-hidden="true"></span><div><h1>MCP 服务台</h1><p class="subtitle">把 npx / uvx MCP 托管为远程 Streamable HTTP / SSE</p></div></div>
       <div class="header-actions"><button class="secondary" id="logout" type="button">退出</button><button class="primary" id="open-create" type="button">新建服务</button></div>
     </header>
     <main>
-      <section class="toolbar" aria-labelledby="server-title"><div><h2 id="server-title">已托管服务</h2><p class="hint">复制连接地址即可使用，无需额外请求头。</p></div><p class="connection-help">移动端：复制完整 URL 到 MCP 客户端即可。</p></section>
+      <section class="toolbar" aria-labelledby="server-title"><div><h2 id="server-title">已托管服务</h2><p class="hint">复制连接地址即可使用，无需额外请求头。</p></div><p class="connection-help">优先使用 Streamable HTTP；旧客户端可复制 SSE 兼容地址。</p></section>
       <div id="servers" aria-live="polite"></div>
       <p id="notice" role="status"></p>
     </main>
   </div>
   <dialog id="server-dialog" aria-labelledby="dialog-title">
-    <div class="dialog-head"><div><h2 id="dialog-title">新增 MCP 服务</h2><p class="subtitle" id="dialog-subtitle">创建后会得到专属的远程 Streamable HTTP 地址。</p></div><button class="icon-close" type="button" id="close-dialog" aria-label="关闭">×</button></div>
+    <div class="dialog-head"><div><h2 id="dialog-title">新增 MCP 服务</h2><p class="subtitle" id="dialog-subtitle">创建后会得到专属的远程 Streamable HTTP 和 SSE 地址。</p></div><button class="icon-close" type="button" id="close-dialog" aria-label="关闭">×</button></div>
     <form id="server-form">
       <details class="import" id="import-section"><summary>导入配置</summary><label><span class="field-hint">粘贴标准 MCP JSON（可包含 mcpServers）</span><textarea id="import-json" placeholder='{"command":"npx","args":["-y","package-name"],"env":{}}'></textarea></label><div class="actions"><button class="secondary" type="button" id="apply-import">填入表单</button></div></details>
       <div class="grid">
@@ -102,8 +102,10 @@
         const head = document.createElement('div'); head.className = 'card-head';
         const title = document.createElement('div'); const titleRow = document.createElement('div'); titleRow.className = 'service-title-row'; const name = document.createElement('h3'); name.className = 'name'; name.textContent = escapeText(item.name); const status = document.createElement('span'); const isRunning = item.status === 'running'; status.className = `service-status${isRunning ? '' : ' offline'}`; status.textContent = isRunning ? '运行中' : '待检查'; titleRow.append(name, status); title.append(titleRow);
         head.append(title);
-        const endpointLabel = document.createElement('span'); endpointLabel.className = 'endpoint-label'; endpointLabel.textContent = '连接地址';
+        const endpointLabel = document.createElement('span'); endpointLabel.className = 'endpoint-label'; endpointLabel.textContent = 'Streamable HTTP 地址';
         const endpoint = document.createElement('div'); endpoint.className = 'endpoint'; const code = document.createElement('code'); code.textContent = item.endpoint; const copy = document.createElement('button'); copy.className = 'secondary copy'; copy.type = 'button'; copy.textContent = '复制'; copy.setAttribute('aria-label', `复制 ${item.name} 的连接地址`); copy.onclick = async () => { await navigator.clipboard.writeText(item.endpoint); setNotice('已复制远程 MCP 地址。'); }; endpoint.append(code, copy);
+        const sseEndpointLabel = document.createElement('span'); sseEndpointLabel.className = 'endpoint-label'; sseEndpointLabel.textContent = 'SSE 兼容地址';
+        const sseEndpoint = document.createElement('div'); sseEndpoint.className = 'endpoint'; const sseCode = document.createElement('code'); sseCode.textContent = item.sse_endpoint; const sseCopy = document.createElement('button'); sseCopy.className = 'secondary copy'; sseCopy.type = 'button'; sseCopy.textContent = '复制'; sseCopy.setAttribute('aria-label', `复制 ${item.name} 的 SSE 兼容地址`); sseCopy.onclick = async () => { await navigator.clipboard.writeText(item.sse_endpoint); setNotice('已复制 SSE 兼容地址。'); }; sseEndpoint.append(sseCode, sseCopy);
         const foot = document.createElement('div'); foot.className = 'card-foot';
         const sub = document.createElement('span'); sub.className = 'service-key'; sub.textContent = `服务标识 · ${item.slug}`;
         const controls = document.createElement('div'); controls.className = 'card-controls';
@@ -114,7 +116,7 @@
         const del = document.createElement('button'); del.className = 'danger'; del.type = 'button'; del.textContent = '删除'; del.onclick = async () => { if (!confirm(`删除“${item.name}”及其运行容器？`)) return; try { await request(`api/servers/${item.slug}`, {method:'DELETE'}); setNotice('已删除服务。'); await load(); } catch (error) { if (!error.unauthenticated) setNotice(error.message, true); } };
         controls.append(verify, showTools, edit, del);
         foot.append(sub, controls);
-        card.append(head, endpointLabel, endpoint, foot, toolPanel); servers.append(card);
+        card.append(head, endpointLabel, endpoint, sseEndpointLabel, sseEndpoint, foot, toolPanel); servers.append(card);
       }
     };
     const load = async () => { try { const data = await request('api/servers'); showPanel(); render(data); } catch (error) { if (!error.unauthenticated) setNotice(error.message, true); } };

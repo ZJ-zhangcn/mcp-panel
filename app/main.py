@@ -28,6 +28,8 @@ SLUG_RE = re.compile(r"^[a-z][a-z0-9-]{0,47}$")
 ENVIRONMENT_KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 MCP_ACCESS_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{32}$")
 MCP_PROXY_HEADERS = {"accept", "content-type", "mcp-session-id", "last-event-id"}
+MCP_PROXY_TIMEOUT_SECONDS = 180.0
+SSE_SUBSCRIPTION_TIMEOUT_SECONDS = 3600.0
 
 
 @dataclass(frozen=True)
@@ -51,9 +53,11 @@ class Launch:
 class Runtime(Protocol):
     def ensure_network(self) -> None: ...
 
-    def start(self, spec: ServerSpec, launch: Launch) -> str: ...
+    def start(self, spec: ServerSpec, launch: Launch, sse_launch: Launch) -> str: ...
 
-    def replace(self, spec: ServerSpec, launch: Launch) -> str: ...
+    def replace(self, spec: ServerSpec, launch: Launch, sse_launch: Launch) -> str: ...
+
+    def ensure_sse(self, spec: ServerSpec, sse_launch: Launch) -> str: ...
 
     def remove(self, slug: str) -> None: ...
 
@@ -62,6 +66,8 @@ class Runtime(Protocol):
     def verify(self, slug: str) -> dict[str, Any]: ...
 
     def target(self, slug: str) -> str: ...
+
+    def sse_target(self, slug: str) -> str: ...
 
 
 class CreateServerRequest(BaseModel):
@@ -286,6 +292,33 @@ def build_launch(spec: ServerSpec) -> Launch:
     )
 
 
+def build_sse_launch(spec: ServerSpec) -> Launch:
+    stdio = f"{spec.runtime} "
+    if spec.runtime == "npx":
+        stdio += "-y "
+    stdio += shlex.join(spec.arguments)
+    return Launch(
+        image=UVX_IMAGE if spec.runtime == "uvx" else NPX_IMAGE,
+        command=[
+            "--stdio",
+            stdio,
+            "--outputTransport",
+            "sse",
+            "--port",
+            "8000",
+            "--ssePath",
+            "/sse",
+            "--messagePath",
+            "/message",
+            "--baseUrl",
+            f"{PUBLIC_ORIGIN}/{spec.slug}/{spec.access_key}",
+            "--healthEndpoint",
+            "/healthz",
+        ],
+        environment=spec.environment,
+    )
+
+
 class Store:
     def __init__(self, database_path: Path):
         database_path.parent.mkdir(parents=True, exist_ok=True)
@@ -405,6 +438,7 @@ def public_server(spec: ServerSpec, status: str) -> dict[str, Any]:
         "stateful": spec.stateful,
         "status": status,
         "endpoint": f"{PUBLIC_ORIGIN}/{spec.slug}/{spec.access_key}/mcp",
+        "sse_endpoint": f"{PUBLIC_ORIGIN}/{spec.slug}/{spec.access_key}/sse",
         "managed": True,
     }
 
@@ -463,7 +497,7 @@ def create_app(
             raise HTTPException(status_code=422, detail=str(error)) from error
         try:
             runtime.ensure_network()
-            status = runtime.start(spec, build_launch(spec))
+            status = runtime.start(spec, build_launch(spec), build_sse_launch(spec))
             store.insert(spec, status)
         except sqlite3.IntegrityError as error:
             raise HTTPException(status_code=409, detail="该名称已存在") from error
@@ -483,7 +517,7 @@ def create_app(
             raise HTTPException(status_code=422, detail=str(error)) from error
         try:
             runtime.ensure_network()
-            status = runtime.replace(spec, build_launch(spec))
+            status = runtime.replace(spec, build_launch(spec), build_sse_launch(spec))
         except Exception as error:
             raise HTTPException(status_code=502, detail="新配置验证失败，原服务保持运行") from error
         if not store.update(spec, status):
@@ -512,14 +546,16 @@ def create_app(
             raise HTTPException(status_code=404, detail="服务不存在")
         runtime.remove(slug)
 
-    async def forward_mcp(slug: str, request: Request) -> StreamingResponse:
+    async def forward_mcp(slug: str, transport: str, request: Request) -> StreamingResponse:
         forwarded_headers = forwarded_mcp_headers(slug, request.headers)
-        client = httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=10.0))
+        timeout_seconds = SSE_SUBSCRIPTION_TIMEOUT_SECONDS if transport == "sse" else MCP_PROXY_TIMEOUT_SECONDS
+        client = httpx.AsyncClient(timeout=httpx.Timeout(timeout_seconds, connect=10.0))
+        target = runtime.target(slug) if transport == "mcp" else runtime.sse_target(slug)
         try:
             upstream = await client.send(
                 client.build_request(
                     request.method,
-                    f"{runtime.target(slug)}/mcp",
+                    f"{target}/{transport}",
                     headers=forwarded_headers,
                     content=await request.body(),
                     params=request.query_params,
@@ -547,8 +583,7 @@ def create_app(
             background=BackgroundTask(close_upstream),
         )
 
-    @app.api_route("/proxy/{slug}/mcp", methods=["GET", "POST", "DELETE"])
-    async def proxy_mcp(slug: str, request: Request) -> StreamingResponse:
+    async def proxy_transport(slug: str, transport: str, request: Request) -> StreamingResponse:
         spec = store.get(slug) if SLUG_RE.fullmatch(slug) else None
         local_legacy_proxy = (
             request.client
@@ -557,7 +592,19 @@ def create_app(
         )
         if spec is None or not (accepts_mcp_access_key(spec, request.headers.get("x-mcp-access-key")) or local_legacy_proxy):
             raise HTTPException(status_code=404, detail="服务不存在")
-        return await forward_mcp(slug, request)
+        return await forward_mcp(slug, transport, request)
+
+    @app.api_route("/proxy/{slug}/mcp", methods=["GET", "POST", "DELETE"])
+    async def proxy_mcp(slug: str, request: Request) -> StreamingResponse:
+        return await proxy_transport(slug, "mcp", request)
+
+    @app.get("/proxy/{slug}/sse")
+    async def proxy_sse(slug: str, request: Request) -> StreamingResponse:
+        return await proxy_transport(slug, "sse", request)
+
+    @app.post("/proxy/{slug}/message")
+    async def proxy_sse_message(slug: str, request: Request) -> StreamingResponse:
+        return await proxy_transport(slug, "message", request)
 
     @app.get("/")
     def panel() -> FileResponse:

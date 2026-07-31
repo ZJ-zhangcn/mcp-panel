@@ -15,12 +15,12 @@ class FakeRuntime:
     def ensure_network(self):
         return None
 
-    def start(self, spec, launch):
-        self.launches.append((spec, launch))
+    def start(self, spec, launch, sse_launch):
+        self.launches.append((spec, launch, sse_launch))
         return "running"
 
-    def replace(self, spec, launch):
-        self.replacements.append((spec, launch))
+    def replace(self, spec, launch, sse_launch):
+        self.replacements.append((spec, launch, sse_launch))
         return "running"
 
     def remove(self, slug):
@@ -28,6 +28,12 @@ class FakeRuntime:
 
     def status(self, slug):
         return "running"
+
+    def target(self, slug):
+        return f"http://streamable-{slug}:8000"
+
+    def sse_target(self, slug):
+        return f"http://sse-{slug}:8000"
 
     def verify(self, slug, headers=None):
         self.verifications.append(slug)
@@ -121,9 +127,10 @@ def test_imported_npx_config_becomes_an_isolated_streamable_http_service(tmp_pat
     created = response.json()
     assert created["slug"] == "github"
     assert re.fullmatch(r"https://mcp\.942645\.xyz/github/[A-Za-z0-9_-]{32}/mcp", created["endpoint"])
+    assert re.fullmatch(r"https://mcp\.942645\.xyz/github/[A-Za-z0-9_-]{32}/sse", created["sse_endpoint"])
     assert created["environment"] == {"GITHUB_PERSONAL_ACCESS_TOKEN": "secret-value"}
 
-    spec, launch = runtime.launches[0]
+    spec, launch, sse_launch = runtime.launches[0]
     assert spec.runtime == "npx"
     assert launch.image == "supercorp/supergateway:3.4.3"
     assert launch.command == [
@@ -142,6 +149,81 @@ def test_imported_npx_config_becomes_an_isolated_streamable_http_service(tmp_pat
         "120000",
     ]
     assert launch.environment == {"GITHUB_PERSONAL_ACCESS_TOKEN": "secret-value"}
+    assert sse_launch.command == [
+        "--stdio",
+        "npx -y @modelcontextprotocol/server-github",
+        "--outputTransport",
+        "sse",
+        "--port",
+        "8000",
+        "--ssePath",
+        "/sse",
+        "--messagePath",
+        "/message",
+        "--baseUrl",
+        created["sse_endpoint"].removesuffix("/sse"),
+        "--healthEndpoint",
+        "/healthz",
+    ]
+    assert sse_launch.environment == {"GITHUB_PERSONAL_ACCESS_TOKEN": "secret-value"}
+
+
+def test_proxy_forwards_only_the_two_sse_protocol_paths_to_the_sse_container(tmp_path, monkeypatch):
+    from app import main
+
+    class Upstream:
+        status_code = 200
+        headers = {"content-type": "text/event-stream", "cache-control": "no-cache"}
+
+        async def aiter_raw(self):
+            yield b"event: endpoint\ndata: /message?sessionId=compat\n\n"
+
+        async def aclose(self):
+            return None
+
+    sent = []
+    timeouts = []
+
+    class AsyncClient:
+        def __init__(self, **kwargs):
+            timeouts.append(kwargs["timeout"])
+            return None
+
+        def build_request(self, method, url, headers, content, params):
+            request = {"method": method, "url": url, "headers": headers, "content": content, "params": params}
+            sent.append(request)
+            return request
+
+        async def send(self, _request, stream):
+            assert stream is True
+            return Upstream()
+
+        async def aclose(self):
+            return None
+
+    monkeypatch.setattr(main.httpx, "AsyncClient", AsyncClient)
+    runtime = FakeRuntime()
+    client = authenticated_client(make_app(tmp_path, runtime))
+    created = client.post(
+        "/api/servers",
+        json={"name": "GitHub", "command": "npx", "args": ["github-mcp"]},
+    ).json()
+    access_key = created["endpoint"].split("/")[-2]
+    headers = {"X-MCP-Access-Key": access_key, "Accept": "text/event-stream"}
+
+    subscription = client.get("/proxy/github/sse", headers=headers)
+    message = client.post("/proxy/github/message", headers=headers, content=b'{"jsonrpc":"2.0"}')
+
+    assert subscription.status_code == 200
+    assert subscription.text == "event: endpoint\ndata: /message?sessionId=compat\n\n"
+    assert message.status_code == 200
+    assert [request["url"] for request in sent] == [
+        "http://sse-github:8000/sse",
+        "http://sse-github:8000/message",
+    ]
+    assert timeouts[0].read == 3600.0
+    assert timeouts[1].read == 180.0
+    assert client.get("/proxy/github/not-a-transport", headers=headers).status_code == 404
 
 
 def test_key_value_environment_lines_are_parsed_for_service_creation(tmp_path):
@@ -182,11 +264,15 @@ def test_uvx_config_uses_the_uvx_runtime_image(tmp_path):
     )
 
     assert response.status_code == 201
-    _, launch = runtime.launches[0]
+    _, launch, sse_launch = runtime.launches[0]
     assert launch.image == "supercorp/supergateway:3.4.3-uvx"
     assert launch.command[:2] == ["--stdio", "uvx mcp-server-git --repository /workspace"]
     assert "--stateful" in launch.command
     assert ["--sessionTimeout", "120000"] == launch.command[-2:]
+    assert sse_launch.image == "supercorp/supergateway:3.4.3-uvx"
+    assert "--outputTransport" in sse_launch.command
+    assert "sse" in sse_launch.command
+    assert "--stateful" not in sse_launch.command
 
 
 def test_chinese_display_name_gets_a_stable_url_slug(tmp_path):
@@ -267,12 +353,13 @@ def test_panel_edits_a_service_with_a_full_visible_environment_replacement(tmp_p
     assert updated.json()["endpoint"] == created.json()["endpoint"]
     assert updated.json()["environment"] == {"NOTES_TOKEN": "replaced-secret", "ADDED_TOKEN": "new-secret"}
 
-    spec, launch = runtime.replacements[0]
+    spec, launch, sse_launch = runtime.replacements[0]
     assert spec.slug == "private-notes"
     assert spec.name == "Private notes v2"
     assert spec.environment == {"NOTES_TOKEN": "replaced-secret", "ADDED_TOKEN": "new-secret"}
     assert spec.stateful is True
     assert launch.image == "supercorp/supergateway:3.4.3-uvx"
+    assert sse_launch.image == "supercorp/supergateway:3.4.3-uvx"
 
     listed = client.get("/api/servers")
     assert listed.json()[0]["name"] == "Private notes v2"
@@ -281,7 +368,7 @@ def test_panel_edits_a_service_with_a_full_visible_environment_replacement(tmp_p
 
 def test_panel_keeps_the_old_configuration_when_an_edit_candidate_fails(tmp_path):
     class FailingReplaceRuntime(FakeRuntime):
-        def replace(self, spec, launch):
+        def replace(self, spec, launch, sse_launch):
             raise RuntimeError("candidate handshake failed")
 
     client = authenticated_client(make_app(tmp_path, FailingReplaceRuntime()))
@@ -399,6 +486,13 @@ def test_panel_page_keeps_service_cards_to_name_address_and_actions(tmp_path):
     assert "const meta" not in page.text
     assert "const badge =" not in page.text
     assert 'id="refresh"' not in page.text
+
+
+def test_panel_page_shows_an_independent_sse_compatibility_address(tmp_path):
+    page = browser_client(make_app(tmp_path, FakeRuntime())).get("/")
+
+    assert "SSE 兼容地址" in page.text
+    assert "item.sse_endpoint" in page.text
 
 
 def test_panel_uses_the_dark_ops_dashboard_layout_on_desktop_and_mobile(tmp_path):

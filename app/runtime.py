@@ -28,13 +28,17 @@ class DockerRuntime:
     def container_name(slug: str) -> str:
         return f"{CONTAINER_PREFIX}{slug}"
 
+    @classmethod
+    def sse_container_name(cls, slug: str) -> str:
+        return f"{cls.container_name(slug)}-sse"
+
     def ensure_network(self) -> None:
         try:
             self._docker().networks.get(NETWORK)
         except docker.errors.NotFound:
             self._docker().networks.create(NETWORK, driver="bridge")
 
-    def _run(self, spec: ServerSpec, launch: Launch, name: str):
+    def _run(self, spec: ServerSpec, launch: Launch, name: str, transport: str):
         return self._docker().containers.run(
             launch.image,
             name=name,
@@ -45,48 +49,73 @@ class DockerRuntime:
             restart_policy={"Name": "unless-stopped"},
             mem_limit="512m",
             nano_cpus=1_000_000_000,
-            labels={"mcp-panel.managed": "true", "mcp-panel.slug": spec.slug},
+            labels={"mcp-panel.managed": "true", "mcp-panel.slug": spec.slug, "mcp-panel.transport": transport},
         )
 
-    def start(self, spec: ServerSpec, launch: Launch) -> str:
-        self._run(spec, launch, self.container_name(spec.slug))
+    def start(self, spec: ServerSpec, launch: Launch, sse_launch: Launch) -> str:
+        try:
+            self._run(spec, launch, self.container_name(spec.slug), "streamable-http")
+            self._run(spec, sse_launch, self.sse_container_name(spec.slug), "sse")
+        except Exception:
+            self.remove(spec.slug)
+            raise
         return "starting"
 
-    def replace(self, spec: ServerSpec, launch: Launch) -> str:
+    def _existing_container(self, name: str):
+        try:
+            return self._docker().containers.get(name)
+        except docker.errors.NotFound:
+            return None
+
+    @staticmethod
+    def _remove_container(container) -> None:
+        if container is not None:
+            try:
+                container.remove(force=True)
+            except docker.errors.NotFound:
+                pass
+
+    def replace(self, spec: ServerSpec, launch: Launch, sse_launch: Launch) -> str:
         final_name = self.container_name(spec.slug)
+        sse_final_name = self.sse_container_name(spec.slug)
         suffix = token_hex(4)
         candidate_name = f"{final_name}-candidate-{suffix}"
-        candidate = self._run(spec, launch, candidate_name)
+        sse_candidate_name = f"{sse_final_name}-candidate-{suffix}"
+        candidate = self._run(spec, launch, candidate_name, "streamable-http")
         try:
             self._verify_target(self.target_for_name(candidate_name))
+            sse_candidate = self._run(spec, sse_launch, sse_candidate_name, "sse")
         except Exception:
-            candidate.remove(force=True)
+            self._remove_container(candidate)
+            self._remove_container(self._existing_container(sse_candidate_name))
             raise
 
-        old = None
-        try:
-            old = self._docker().containers.get(final_name)
-        except docker.errors.NotFound:
-            pass
+        old = self._existing_container(final_name)
+        old_sse = self._existing_container(sse_final_name)
         old_name = f"{final_name}-previous-{suffix}"
-        if old is not None:
-            old.rename(old_name)
+        old_sse_name = f"{sse_final_name}-previous-{suffix}"
         try:
+            if old is not None:
+                old.rename(old_name)
+            if old_sse is not None:
+                old_sse.rename(old_sse_name)
             candidate.rename(final_name)
+            sse_candidate.rename(sse_final_name)
         except Exception:
+            self._remove_container(candidate)
+            self._remove_container(sse_candidate)
             if old is not None:
                 old.rename(final_name)
-            candidate.remove(force=True)
+            if old_sse is not None:
+                old_sse.rename(sse_final_name)
             raise
-        if old is not None:
-            old.remove(force=True)
+        self._remove_container(old)
+        self._remove_container(old_sse)
         return self.status(spec.slug)
 
     def remove(self, slug: str) -> None:
-        try:
-            self._docker().containers.get(self.container_name(slug)).remove(force=True)
-        except docker.errors.NotFound:
-            pass
+        for name in (self.container_name(slug), self.sse_container_name(slug)):
+            self._remove_container(self._existing_container(name))
 
     def status(self, slug: str) -> str:
         try:
@@ -102,6 +131,19 @@ class DockerRuntime:
 
     def target(self, slug: str) -> str:
         return self.target_for_name(self.container_name(slug))
+
+    def sse_target(self, slug: str) -> str:
+        return self.target_for_name(self.sse_container_name(slug))
+
+    def ensure_sse(self, spec: ServerSpec, sse_launch: Launch) -> str:
+        existing = self._existing_container(self.sse_container_name(spec.slug))
+        if existing is not None:
+            existing.reload()
+            if existing.status == "running":
+                return "running"
+            self._remove_container(existing)
+        self._run(spec, sse_launch, self.sse_container_name(spec.slug), "sse")
+        return "starting"
 
     @staticmethod
     def _decode_jsonrpc(response: httpx.Response) -> dict[str, Any]:
