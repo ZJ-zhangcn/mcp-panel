@@ -6,7 +6,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1
 
 COPY pyproject.toml ./
-RUN pip install \
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends apache2-utils \
+    && rm -rf /var/lib/apt/lists/* \
+    && pip install \
     'docker>=7.1.0' \
     'fastapi>=0.115.0' \
     'httpx>=0.28.0' \

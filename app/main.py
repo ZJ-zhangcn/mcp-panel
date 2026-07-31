@@ -1,16 +1,21 @@
 from __future__ import annotations
 
+import base64
 import hashlib
+import hmac
 import json
 import os
 import re
+import secrets
 import shlex
 import sqlite3
+import subprocess
+import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
@@ -59,6 +64,79 @@ class CreateServerRequest(BaseModel):
     args: list[str] = Field(min_length=1, max_length=64)
     env: dict[str, str] = Field(default_factory=dict)
     stateful: bool = False
+
+
+class LoginRequest(BaseModel):
+    username: str = Field(min_length=1, max_length=160)
+    password: str = Field(min_length=1, max_length=512)
+
+
+class Authenticator(Protocol):
+    def verify(self, username: str, password: str) -> bool: ...
+
+
+class HtpasswdAuthenticator:
+    def __init__(self, file_path: Path):
+        self.file_path = file_path
+
+    def verify(self, username: str, password: str) -> bool:
+        try:
+            result = subprocess.run(
+                ["htpasswd", "-vb", str(self.file_path), username, password],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=3,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        return result.returncode == 0
+
+
+def load_session_secret() -> str:
+    configured = os.environ.get("MCP_PANEL_SESSION_SECRET")
+    if configured:
+        return configured
+    secret_file = Path(os.environ.get("MCP_PANEL_SESSION_SECRET_FILE", "/data/session-secret"))
+    try:
+        existing = secret_file.read_text().strip()
+    except FileNotFoundError:
+        existing = ""
+    if existing:
+        return existing
+    secret_file.parent.mkdir(parents=True, exist_ok=True)
+    generated = secrets.token_urlsafe(48)
+    try:
+        descriptor = os.open(secret_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        return secret_file.read_text().strip()
+    with os.fdopen(descriptor, "w") as handle:
+        handle.write(generated)
+    return generated
+
+
+def create_session(username: str, secret: str) -> str:
+    payload = base64.urlsafe_b64encode(
+        json.dumps({"sub": username, "exp": int(time.time()) + 8 * 60 * 60}, separators=(",", ":")).encode()
+    ).decode().rstrip("=")
+    signature = hmac.new(secret.encode(), payload.encode(), hashlib.sha256).hexdigest()
+    return f"{payload}.{signature}"
+
+
+def validate_session(token: str | None, secret: str) -> bool:
+    if not token or "." not in token:
+        return False
+    payload, signature = token.rsplit(".", 1)
+    expected = hmac.new(secret.encode(), payload.encode(), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(signature, expected):
+        return False
+    try:
+        decoded = base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))
+        session = json.loads(decoded)
+        return isinstance(session.get("sub"), str) and int(session["exp"]) >= int(time.time())
+    except (ValueError, TypeError, json.JSONDecodeError):
+        return False
 
 
 def slugify(name: str) -> str:
@@ -197,14 +275,52 @@ def public_server(spec: ServerSpec, status: str) -> dict[str, Any]:
     }
 
 
-def create_app(*, db_path: Path, runtime: Runtime) -> FastAPI:
+def create_app(
+    *,
+    db_path: Path,
+    runtime: Runtime,
+    authenticator: Authenticator | None = None,
+    session_secret: str | None = None,
+) -> FastAPI:
     store = Store(db_path)
+    active_authenticator = authenticator or HtpasswdAuthenticator(
+        Path(os.environ.get("MCP_PANEL_HTPASSWD_FILE", "/etc/mcp-panel/mcp.htpasswd"))
+    )
+    active_session_secret = session_secret or load_session_secret()
     app = FastAPI(title="MCP Panel", docs_url=None, redoc_url=None)
 
+    def require_admin(request: Request) -> None:
+        if not validate_session(request.cookies.get("mcp_panel_session"), active_session_secret):
+            raise HTTPException(status_code=401, detail="请先登录")
+
+    @app.post("/api/auth/login", status_code=204)
+    def login(payload: LoginRequest, response: Response) -> None:
+        if not active_authenticator.verify(payload.username.strip(), payload.password):
+            raise HTTPException(status_code=401, detail="用户名或密码错误")
+        response.set_cookie(
+            "mcp_panel_session",
+            create_session(payload.username.strip(), active_session_secret),
+            max_age=8 * 60 * 60,
+            httponly=True,
+            secure=True,
+            samesite="lax",
+            path="/",
+        )
+
+    @app.post("/api/auth/logout", status_code=204)
+    def logout(request: Request, response: Response) -> None:
+        require_admin(request)
+        response.delete_cookie("mcp_panel_session", path="/")
+
+    @app.get("/api/auth/session", status_code=204)
+    def session(request: Request) -> None:
+        require_admin(request)
+
     @app.post("/api/servers", status_code=201)
-    def create_server(request: CreateServerRequest) -> dict[str, Any]:
+    def create_server(payload: CreateServerRequest, request: Request) -> dict[str, Any]:
+        require_admin(request)
         try:
-            spec = build_spec(request)
+            spec = build_spec(payload)
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
         try:
@@ -216,11 +332,13 @@ def create_app(*, db_path: Path, runtime: Runtime) -> FastAPI:
         return public_server(spec, status)
 
     @app.get("/api/servers")
-    def list_servers() -> list[dict[str, Any]]:
+    def list_servers(request: Request) -> list[dict[str, Any]]:
+        require_admin(request)
         return [public_server(spec, runtime.status(spec.slug)) for spec, _ in store.list()]
 
     @app.post("/api/servers/{slug}/verify")
-    def verify_server(slug: str) -> dict[str, Any]:
+    def verify_server(slug: str, request: Request) -> dict[str, Any]:
+        require_admin(request)
         if not SLUG_RE.fullmatch(slug) or not store.exists(slug):
             raise HTTPException(status_code=404, detail="服务不存在")
         try:
@@ -229,7 +347,8 @@ def create_app(*, db_path: Path, runtime: Runtime) -> FastAPI:
             raise HTTPException(status_code=502, detail="MCP 握手失败，请检查包名、参数和环境变量") from error
 
     @app.delete("/api/servers/{slug}", status_code=204)
-    def delete_server(slug: str) -> None:
+    def delete_server(slug: str, request: Request) -> None:
+        require_admin(request)
         if not SLUG_RE.fullmatch(slug) or not store.delete(slug):
             raise HTTPException(status_code=404, detail="服务不存在")
         runtime.remove(slug)

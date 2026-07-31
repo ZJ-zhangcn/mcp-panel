@@ -25,12 +25,63 @@ class FakeRuntime:
         return {"status": "ready", "tool_count": 3}
 
 
-def test_imported_npx_config_becomes_an_isolated_streamable_http_service(tmp_path):
+class FakeAuthenticator:
+    def verify(self, username, password):
+        return username == "operator" and password == "correct-password"
+
+
+def make_app(tmp_path, runtime):
     from app.main import create_app
 
+    return create_app(
+        db_path=tmp_path / "panel.sqlite3",
+        runtime=runtime,
+        authenticator=FakeAuthenticator(),
+        session_secret="test-session-secret",
+    )
+
+
+def browser_client(app):
+    return TestClient(app, base_url="https://mcp.942645.xyz")
+
+
+def authenticated_client(app):
+    client = browser_client(app)
+    response = client.post(
+        "/api/auth/login",
+        json={"username": "operator", "password": "correct-password"},
+    )
+    assert response.status_code == 204
+    return client
+
+
+def test_embedded_login_protects_the_panel_api_and_uses_a_session_cookie(tmp_path):
+    app = make_app(tmp_path, FakeRuntime())
+    client = browser_client(app)
+
+    page = client.get("/")
+    assert page.status_code == 200
+    assert 'id="login-form"' in page.text
+    assert "登录服务台" in page.text
+    assert client.get("/api/servers").status_code == 401
+
+    rejected = client.post("/api/auth/login", json={"username": "operator", "password": "wrong"})
+    assert rejected.status_code == 401
+
+    accepted = client.post("/api/auth/login", json={"username": "operator", "password": "correct-password"})
+    assert accepted.status_code == 204
+    assert "mcp_panel_session=" in accepted.headers["set-cookie"]
+    assert "HttpOnly" in accepted.headers["set-cookie"]
+    assert client.get("/api/servers").status_code == 200
+
+    logged_out = client.post("/api/auth/logout")
+    assert logged_out.status_code == 204
+    assert client.get("/api/servers").status_code == 401
+
+
+def test_imported_npx_config_becomes_an_isolated_streamable_http_service(tmp_path):
     runtime = FakeRuntime()
-    app = create_app(db_path=tmp_path / "panel.sqlite3", runtime=runtime)
-    client = TestClient(app)
+    client = authenticated_client(make_app(tmp_path, runtime))
 
     response = client.post(
         "/api/servers",
@@ -68,11 +119,8 @@ def test_imported_npx_config_becomes_an_isolated_streamable_http_service(tmp_pat
 
 
 def test_uvx_config_uses_the_uvx_runtime_image(tmp_path):
-    from app.main import create_app
-
     runtime = FakeRuntime()
-    app = create_app(db_path=tmp_path / "panel.sqlite3", runtime=runtime)
-    client = TestClient(app)
+    client = authenticated_client(make_app(tmp_path, runtime))
 
     response = client.post(
         "/api/servers",
@@ -94,10 +142,8 @@ def test_uvx_config_uses_the_uvx_runtime_image(tmp_path):
 
 
 def test_chinese_display_name_gets_a_stable_url_slug(tmp_path):
-    from app.main import create_app
-
     runtime = FakeRuntime()
-    client = TestClient(create_app(db_path=tmp_path / "panel.sqlite", runtime=runtime))
+    client = authenticated_client(make_app(tmp_path, runtime))
     response = client.post(
         "/api/servers",
         json={"name": "时间服务", "command": "uvx", "args": ["mcp-server-time"], "env": {}},
@@ -111,10 +157,8 @@ def test_chinese_display_name_gets_a_stable_url_slug(tmp_path):
 
 
 def test_panel_lists_and_deletes_a_service_without_returning_its_secret(tmp_path):
-    from app.main import create_app
-
     runtime = FakeRuntime()
-    client = TestClient(create_app(db_path=tmp_path / "panel.sqlite3", runtime=runtime))
+    client = authenticated_client(make_app(tmp_path, runtime))
     created = client.post(
         "/api/servers",
         json={
@@ -139,20 +183,17 @@ def test_panel_lists_and_deletes_a_service_without_returning_its_secret(tmp_path
 
 
 def test_panel_page_is_served(tmp_path):
-    from app.main import create_app
-
-    response = TestClient(create_app(db_path=tmp_path / "panel.sqlite3", runtime=FakeRuntime())).get("/")
+    response = browser_client(make_app(tmp_path, FakeRuntime())).get("/")
 
     assert response.status_code == 200
     assert "MCP 服务台" in response.text
     assert "导入配置" in response.text
+    assert 'id="login-form"' in response.text
 
 
 def test_panel_can_verify_the_actual_mcp_contract_for_a_service(tmp_path):
-    from app.main import create_app
-
     runtime = FakeRuntime()
-    client = TestClient(create_app(db_path=tmp_path / "panel.sqlite3", runtime=runtime))
+    client = authenticated_client(make_app(tmp_path, runtime))
     client.post(
         "/api/servers",
         json={"name": "Search", "command": "npx", "args": ["-y", "search-mcp"]},
