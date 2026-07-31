@@ -401,6 +401,20 @@ def test_panel_page_keeps_service_cards_to_name_address_and_actions(tmp_path):
     assert 'id="refresh"' not in page.text
 
 
+def test_panel_uses_the_dark_ops_dashboard_layout_on_desktop_and_mobile(tmp_path):
+    page = browser_client(make_app(tmp_path, FakeRuntime())).get("/")
+
+    assert 'class="brand-mark"' in page.text
+    assert "service-status" in page.text
+    assert "连接地址" in page.text
+    assert "connection-help" in page.text
+    assert "#servers { display:grid; grid-template-columns:1fr;" in page.text
+    assert "@media (max-width:640px)" in page.text
+    assert ".card-controls { width:100%; flex-wrap:wrap;" in page.text
+    assert ".endpoint .copy,.header-actions button,.card-controls button { min-height:44px;" in page.text
+    assert "code { overflow-wrap:anywhere; white-space:normal; font-size:13px; }" in page.text
+
+
 def test_panel_gives_the_verify_button_immediate_loading_feedback(tmp_path):
     page = browser_client(make_app(tmp_path, FakeRuntime())).get("/")
 
