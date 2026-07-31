@@ -43,6 +43,9 @@ MCP_PROXY_HEADERS = {"accept", "content-type", "mcp-session-id", "last-event-id"
 BUILTIN_PROXY_HEADERS = {
     "grok-search": {"x-grok-api-key", "x-tavily-api-key"},
 }
+GROK_GATEWAY_HEADER_RE = re.compile(
+    r'^\s*proxy_set_header\s+(X-(?:Grok|Tavily)-Api-Key)\s+"([^"]*)";\s*$', re.MULTILINE
+)
 
 
 @dataclass(frozen=True)
@@ -71,7 +74,7 @@ class Runtime(Protocol):
 
     def status(self, slug: str) -> str: ...
 
-    def verify(self, slug: str) -> dict[str, Any]: ...
+    def verify(self, slug: str, headers: Mapping[str, str] | None = None) -> dict[str, Any]: ...
 
     def target(self, slug: str) -> str: ...
 
@@ -334,6 +337,17 @@ def forwarded_mcp_headers(slug: str, request_headers: Mapping[str, str]) -> dict
     return {name: value for name, value in request_headers.items() if name.lower() in allowed}
 
 
+def builtin_verify_headers(slug: str) -> dict[str, str]:
+    if slug != "grok-search":
+        return {}
+    path = Path(os.environ.get("MCP_PANEL_GROK_HEADERS_FILE", "/etc/mcp-panel/grok-upstream.conf"))
+    try:
+        source = path.read_text()
+    except OSError:
+        return {}
+    return {name: value for name, value in GROK_GATEWAY_HEADER_RE.findall(source)}
+
+
 def create_app(
     *,
     db_path: Path,
@@ -405,7 +419,7 @@ def create_app(
         if not SLUG_RE.fullmatch(slug) or (slug not in BUILTIN_SERVERS and not store.exists(slug)):
             raise HTTPException(status_code=404, detail="服务不存在")
         try:
-            return runtime.verify(slug)
+            return runtime.verify(slug, builtin_verify_headers(slug))
         except Exception as error:
             raise HTTPException(status_code=502, detail="MCP 握手失败，请检查包名、参数和环境变量") from error
 

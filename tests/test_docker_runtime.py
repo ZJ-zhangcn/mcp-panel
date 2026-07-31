@@ -78,3 +78,46 @@ def test_docker_runtime_uses_grok_native_http_port_for_its_managed_target():
     runtime = DockerRuntime()
 
     assert runtime.target("grok-search") == "http://mcp-managed-grok-search:8080"
+
+
+def test_docker_runtime_passes_builtin_verification_headers_to_every_mcp_request(monkeypatch):
+    from app.runtime import DockerRuntime
+
+    calls = []
+
+    class Response:
+        headers = {"content-type": "application/json"}
+
+        def __init__(self, payload):
+            self.payload = payload
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self.payload
+
+    class Client:
+        def __init__(self, timeout):
+            self.timeout = timeout
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def post(self, url, *, headers, json):
+            calls.append((url, headers, json["method"]))
+            if json["method"] == "tools/list":
+                return Response({"result": {"tools": [{"name": "web_search"}]}})
+            return Response({"result": {}})
+
+    monkeypatch.setattr("app.runtime.httpx.Client", Client)
+    headers = {"X-Grok-Api-Key": "gateway-grok-key", "X-Tavily-Api-Key": "gateway-tavily-key"}
+
+    verified = DockerRuntime().verify("grok-search", headers)
+
+    assert verified == {"status": "ready", "tool_count": 1}
+    assert [method for _, _, method in calls] == ["initialize", "notifications/initialized", "tools/list"]
+    assert all(request_headers.items() >= headers.items() for _, request_headers, _ in calls)

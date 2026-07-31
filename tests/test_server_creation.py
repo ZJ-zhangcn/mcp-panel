@@ -6,6 +6,7 @@ class FakeRuntime:
         self.launches = []
         self.removed = []
         self.verifications = []
+        self.verification_headers = []
 
     def ensure_network(self):
         return None
@@ -20,8 +21,9 @@ class FakeRuntime:
     def status(self, slug):
         return "running"
 
-    def verify(self, slug):
+    def verify(self, slug, headers=None):
         self.verifications.append(slug)
+        self.verification_headers.append(headers or {})
         return {"status": "ready", "tool_count": 3}
 
 
@@ -250,6 +252,28 @@ def test_panel_checks_builtin_grok_through_the_managed_runtime(tmp_path):
     assert verified.status_code == 200
     assert verified.json() == {"status": "ready", "tool_count": 3}
     assert runtime.verifications == ["grok-search"]
+
+
+def test_builtin_grok_verify_uses_only_its_read_only_gateway_headers(tmp_path, monkeypatch):
+    headers_file = tmp_path / "grok-upstream.conf"
+    headers_file.write_text(
+        'proxy_set_header Authorization "";\n'
+        'proxy_set_header X-Grok-Api-Key "gateway-grok-key";\n'
+        'proxy_set_header X-Tavily-Api-Key "gateway-tavily-key";\n'
+        'proxy_set_header X-Unrelated "must-not-forward";\n'
+    )
+    monkeypatch.setenv("MCP_PANEL_GROK_HEADERS_FILE", str(headers_file))
+    runtime = FakeRuntime()
+    client = authenticated_client(make_app(tmp_path, runtime))
+
+    verified = client.post("/api/servers/grok-search/verify")
+
+    assert verified.status_code == 200
+    assert runtime.verification_headers == [
+        {"X-Grok-Api-Key": "gateway-grok-key", "X-Tavily-Api-Key": "gateway-tavily-key"}
+    ]
+    assert "gateway-grok-key" not in verified.text
+    assert "gateway-tavily-key" not in verified.text
 
 
 def test_grok_proxy_forwards_only_its_gateway_injected_upstream_keys():

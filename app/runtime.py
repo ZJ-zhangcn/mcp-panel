@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import time
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Mapping
 
 import docker
 import httpx
@@ -76,24 +76,24 @@ class DockerRuntime:
             return json.loads("\n".join(chunks))
         return response.json()
 
-    def verify(self, slug: str) -> dict[str, Any]:
+    def verify(self, slug: str, headers: Mapping[str, str] | None = None) -> dict[str, Any]:
         deadline = time.monotonic() + 45
         last_error: Exception | None = None
         while time.monotonic() < deadline:
             try:
-                return self._handshake(slug)
+                return self._handshake(slug, headers)
             except (httpx.HTTPError, ValueError, RuntimeError) as error:
                 last_error = error
                 time.sleep(2)
         raise RuntimeError("服务未在 45 秒内完成 MCP 初始化") from last_error
 
-    def _handshake(self, slug: str) -> dict[str, Any]:
+    def _handshake(self, slug: str, headers: Mapping[str, str] | None = None) -> dict[str, Any]:
         base_url = self.target(slug)
-        headers = {"Accept": "application/json, text/event-stream"}
+        request_headers = {"Accept": "application/json, text/event-stream", **(headers or {})}
         with httpx.Client(timeout=15) as client:
             initialized = client.post(
                 f"{base_url}/mcp",
-                headers=headers,
+                headers=request_headers,
                 json={
                     "jsonrpc": "2.0",
                     "id": "panel-initialize",
@@ -110,7 +110,7 @@ class DockerRuntime:
             if "error" in payload:
                 raise RuntimeError("MCP 初始化返回错误")
             session_id = initialized.headers.get("mcp-session-id")
-            session_headers = {**headers, **({"Mcp-Session-Id": session_id} if session_id else {})}
+            session_headers = {**request_headers, **({"Mcp-Session-Id": session_id} if session_id else {})}
             notification = client.post(
                 f"{base_url}/mcp",
                 headers=session_headers,
