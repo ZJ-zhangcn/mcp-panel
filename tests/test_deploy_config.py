@@ -33,3 +33,14 @@ def test_panel_does_not_mount_the_removed_grok_gateway_header_file():
     source = Path("compose.yaml").read_text()
 
     assert "mcp-grok.upstream.inc" not in source
+
+
+def test_panel_is_deployed_from_its_ghcr_image_and_main_publishes_it():
+    compose = Path("compose.yaml").read_text()
+    workflow = Path(".github/workflows/publish-image.yml").read_text()
+
+    assert "build:" not in compose
+    assert "image: ghcr.io/zj-zhangcn/mcp-panel:latest" in compose
+    assert "packages: write" in workflow
+    assert "ghcr.io/zj-zhangcn/mcp-panel:latest" in workflow
+    assert "sha-" in workflow

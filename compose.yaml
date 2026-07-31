@@ -1,6 +1,6 @@
 services:
   panel:
-    build: .
+    image: ghcr.io/zj-zhangcn/mcp-panel:latest
     container_name: mcp-panel
     restart: unless-stopped
     ports:
