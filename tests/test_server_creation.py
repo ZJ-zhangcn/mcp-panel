@@ -334,6 +334,20 @@ def test_panel_page_keeps_service_cards_to_name_address_and_actions(tmp_path):
     assert 'id="refresh"' not in page.text
 
 
+def test_panel_gives_the_verify_button_immediate_loading_feedback(tmp_path):
+    page = browser_client(make_app(tmp_path, FakeRuntime())).get("/")
+
+    assert "@keyframes verify-spin" in page.text
+    assert ".secondary.loading::before" in page.text
+    assert "验证中" in page.text
+    assert "正在验证 ${item.name} 的 MCP 工具…" in page.text
+    assert "verify.disabled = true" in page.text
+    assert "verify.setAttribute('aria-busy', 'true')" in page.text
+    assert "verify.classList.add('loading')" in page.text
+    assert "verify.disabled = false" in page.text
+    assert "verify.classList.remove('loading')" in page.text
+
+
 def test_panel_page_edits_full_environment_values_for_existing_services(tmp_path):
     page = browser_client(make_app(tmp_path, FakeRuntime())).get("/")
 
