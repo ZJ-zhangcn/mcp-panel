@@ -25,6 +25,7 @@ PUBLIC_ORIGIN = "https://mcp.942645.xyz"
 NPX_IMAGE = "supercorp/supergateway:3.4.3"
 UVX_IMAGE = "supercorp/supergateway:3.4.3-uvx"
 SLUG_RE = re.compile(r"^[a-z][a-z0-9-]{0,47}$")
+ENVIRONMENT_KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 BUILTIN_SERVERS = {
     "grok-search": {
         "name": "Grok Search",
@@ -75,7 +76,7 @@ class CreateServerRequest(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     command: str
     args: list[str] = Field(min_length=1, max_length=64)
-    env: dict[str, str] = Field(default_factory=dict)
+    env: dict[str, str] | str = Field(default_factory=dict)
     stateful: bool = False
 
 
@@ -161,6 +162,36 @@ def slugify(name: str) -> str:
     return slug
 
 
+def parse_environment(value: dict[str, str] | str) -> dict[str, str]:
+    if isinstance(value, dict):
+        environment = dict(value)
+    elif value.lstrip().startswith("{"):
+        try:
+            parsed = json.loads(value)
+        except json.JSONDecodeError as error:
+            raise ValueError("环境变量 JSON 格式不正确") from error
+        if not isinstance(parsed, dict):
+            raise ValueError("环境变量 JSON 必须是对象")
+        environment = parsed
+    else:
+        environment = {}
+        for line_number, raw_line in enumerate(value.splitlines(), start=1):
+            if not raw_line.strip():
+                continue
+            if "=" not in raw_line:
+                raise ValueError(f"环境变量第 {line_number} 行应为 KEY=value")
+            key, raw_value = raw_line.split("=", 1)
+            key = key.strip()
+            if key in environment:
+                raise ValueError(f"环境变量 {key} 重复")
+            environment[key] = raw_value
+    if any(not isinstance(item, str) for item in environment.values()):
+        raise ValueError("环境变量值必须是字符串")
+    if any(not ENVIRONMENT_KEY_RE.fullmatch(key) for key in environment):
+        raise ValueError("环境变量名格式不正确")
+    return environment
+
+
 def build_spec(payload: CreateServerRequest) -> ServerSpec:
     runtime = payload.command.strip()
     if runtime not in {"npx", "uvx"}:
@@ -174,14 +205,13 @@ def build_spec(payload: CreateServerRequest) -> ServerSpec:
         raise ValueError("请提供 MCP 包名")
     if any("\x00" in arg for arg in arguments):
         raise ValueError("参数包含非法字符")
-    if any(not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key) for key in payload.env):
-        raise ValueError("环境变量名格式不正确")
+    environment = parse_environment(payload.env)
     return ServerSpec(
         name=payload.name.strip(),
         slug=slugify(payload.name),
         runtime=runtime,
         arguments=arguments,
-        environment=dict(payload.env),
+        environment=environment,
         stateful=payload.stateful,
     )
 

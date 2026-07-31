@@ -118,6 +118,28 @@ def test_imported_npx_config_becomes_an_isolated_streamable_http_service(tmp_pat
     assert launch.environment == {"GITHUB_PERSONAL_ACCESS_TOKEN": "secret-value"}
 
 
+def test_key_value_environment_lines_are_parsed_for_service_creation(tmp_path):
+    runtime = FakeRuntime()
+    client = authenticated_client(make_app(tmp_path, runtime))
+
+    response = client.post(
+        "/api/servers",
+        json={
+            "name": "Line env",
+            "command": "npx",
+            "args": ["line-env-mcp"],
+            "env": "API_TOKEN=opaque=value\nEMPTY=\nLOG_LEVEL=debug",
+        },
+    )
+
+    assert response.status_code == 201
+    assert runtime.launches[0][1].environment == {
+        "API_TOKEN": "opaque=value",
+        "EMPTY": "",
+        "LOG_LEVEL": "debug",
+    }
+
+
 def test_uvx_config_uses_the_uvx_runtime_image(tmp_path):
     runtime = FakeRuntime()
     client = authenticated_client(make_app(tmp_path, runtime))
@@ -229,6 +251,13 @@ def test_panel_page_marks_builtin_services_as_read_only(tmp_path):
 
     assert "item.managed === false" in page.text
     assert "平台内置 · 只读服务" in page.text
+
+
+def test_panel_page_accepts_key_value_environment_lines(tmp_path):
+    page = browser_client(make_app(tmp_path, FakeRuntime())).get("/")
+
+    assert "KEY=value，每行一个" in page.text
+    assert "env:$('env').value" in page.text
 
 
 def test_panel_can_verify_the_actual_mcp_contract_for_a_service(tmp_path):
