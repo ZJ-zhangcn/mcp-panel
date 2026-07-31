@@ -29,7 +29,15 @@ class FakeRuntime:
     def verify(self, slug, headers=None):
         self.verifications.append(slug)
         self.verification_headers.append(headers or {})
-        return {"status": "ready", "tool_count": 3}
+        return {
+            "status": "ready",
+            "tool_count": 3,
+            "tools": [
+                {"name": "search_web", "description": "Search indexed web pages."},
+                {"name": "server_status", "description": ""},
+                {"name": "fetch_page", "description": "Fetch one URL."},
+            ],
+        }
 
 
 class FakeAuthenticator:
@@ -328,7 +336,7 @@ def test_panel_page_keeps_service_cards_to_name_address_and_actions(tmp_path):
     page = browser_client(make_app(tmp_path, FakeRuntime())).get("/")
 
     assert "面板内置 · 受保护服务" not in page.text
-    assert "controls.append(verify, edit, del)" in page.text
+    assert "controls.append(verify, showTools, edit, del)" in page.text
     assert "const meta" not in page.text
     assert "const badge =" not in page.text
     assert 'id="refresh"' not in page.text
@@ -346,6 +354,16 @@ def test_panel_gives_the_verify_button_immediate_loading_feedback(tmp_path):
     assert "verify.classList.add('loading')" in page.text
     assert "verify.disabled = false" in page.text
     assert "verify.classList.remove('loading')" in page.text
+
+
+def test_panel_page_can_expand_a_service_tool_list_on_demand(tmp_path):
+    page = browser_client(make_app(tmp_path, FakeRuntime())).get("/")
+
+    assert "工具" in page.text
+    assert "tool-panel" in page.text
+    assert "aria-expanded" in page.text
+    assert "正在读取 ${item.name} 的工具…" in page.text
+    assert "renderToolList" in page.text
 
 
 def test_panel_page_edits_full_environment_values_for_existing_services(tmp_path):
@@ -378,5 +396,13 @@ def test_panel_can_verify_the_actual_mcp_contract_for_a_service(tmp_path):
     verified = client.post("/api/servers/search/verify")
 
     assert verified.status_code == 200
-    assert verified.json() == {"status": "ready", "tool_count": 3}
+    assert verified.json() == {
+        "status": "ready",
+        "tool_count": 3,
+        "tools": [
+            {"name": "search_web", "description": "Search indexed web pages."},
+            {"name": "server_status", "description": ""},
+            {"name": "fetch_page", "description": "Fetch one URL."},
+        ],
+    }
     assert runtime.verifications == ["search"]

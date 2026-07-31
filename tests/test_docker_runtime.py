@@ -81,6 +81,26 @@ def test_docker_runtime_uses_the_standard_http_port_for_every_panel_managed_serv
     assert runtime.target("github") == "http://mcp-managed-github:8000"
 
 
+def test_docker_runtime_exposes_safe_tool_summaries_for_the_panel():
+    from app.runtime import DockerRuntime
+
+    tools = DockerRuntime._tool_summaries(
+        [
+            {
+                "name": "search_web",
+                "description": "Search indexed web pages.",
+                "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}},
+            },
+            {"name": "server_status"},
+        ]
+    )
+
+    assert tools == [
+        {"name": "search_web", "description": "Search indexed web pages."},
+        {"name": "server_status", "description": ""},
+    ]
+
+
 def test_docker_runtime_verifies_a_candidate_before_replacing_a_running_service(monkeypatch):
     from app.runtime import DockerRuntime
 

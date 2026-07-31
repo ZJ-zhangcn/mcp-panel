@@ -116,6 +116,21 @@ class DockerRuntime:
     def verify(self, slug: str) -> dict[str, Any]:
         return self._verify_target(self.target(slug))
 
+    @staticmethod
+    def _tool_summaries(tools: list[Any]) -> list[dict[str, str]]:
+        summaries = []
+        for tool in tools:
+            if not isinstance(tool, dict) or not isinstance(tool.get("name"), str) or not tool["name"].strip():
+                raise RuntimeError("MCP 工具列表包含无效工具")
+            description = tool.get("description")
+            summaries.append(
+                {
+                    "name": tool["name"].strip(),
+                    "description": description.strip() if isinstance(description, str) else "",
+                }
+            )
+        return summaries
+
     def _verify_target(self, base_url: str) -> dict[str, Any]:
         deadline = time.monotonic() + 45
         last_error: Exception | None = None
@@ -168,4 +183,5 @@ class DockerRuntime:
             tools = tools_payload.get("result", {}).get("tools", [])
             if not isinstance(tools, list):
                 raise RuntimeError("MCP 工具列表格式异常")
-            return {"status": "ready", "tool_count": len(tools)}
+            summaries = self._tool_summaries(tools)
+            return {"status": "ready", "tool_count": len(summaries), "tools": summaries}
