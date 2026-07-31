@@ -412,7 +412,8 @@ def test_panel_uses_the_dark_ops_dashboard_layout_on_desktop_and_mobile(tmp_path
     assert "@media (max-width:640px)" in page.text
     assert ".card-controls { width:100%; flex-wrap:wrap;" in page.text
     assert ".endpoint .copy,.header-actions button,.card-controls button { min-height:44px;" in page.text
-    assert "code { overflow-wrap:anywhere; white-space:normal; font-size:13px; }" in page.text
+    assert ".endpoint code { overflow-wrap:anywhere; white-space:normal; font-size:13px; }" in page.text
+    assert ".field-hint code { display:inline; flex:none;" in page.text
 
 
 def test_panel_gives_the_verify_button_immediate_loading_feedback(tmp_path):
