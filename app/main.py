@@ -26,6 +26,7 @@ NPX_IMAGE = "supercorp/supergateway:3.4.3"
 UVX_IMAGE = "supercorp/supergateway:3.4.3-uvx"
 SLUG_RE = re.compile(r"^[a-z][a-z0-9-]{0,47}$")
 ENVIRONMENT_KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+MCP_ACCESS_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{32}$")
 MCP_PROXY_HEADERS = {"accept", "content-type", "mcp-session-id", "last-event-id"}
 
 
@@ -37,6 +38,7 @@ class ServerSpec:
     arguments: list[str]
     environment: dict[str, str]
     stateful: bool = False
+    access_key: str = ""
 
 
 @dataclass(frozen=True)
@@ -160,6 +162,18 @@ def slugify(name: str) -> str:
     return slug
 
 
+def new_mcp_access_key() -> str:
+    return secrets.token_urlsafe(24)
+
+
+def accepts_mcp_access_key(spec: ServerSpec, access_key: str | None) -> bool:
+    return bool(
+        access_key
+        and MCP_ACCESS_KEY_RE.fullmatch(access_key)
+        and hmac.compare_digest(spec.access_key, access_key)
+    )
+
+
 def parse_environment(value: dict[str, str] | str) -> dict[str, str]:
     if isinstance(value, dict):
         environment = dict(value)
@@ -198,6 +212,7 @@ def build_server_spec(
     args: list[str],
     environment: dict[str, str],
     stateful: bool,
+    access_key: str | None = None,
 ) -> ServerSpec:
     runtime = command.strip()
     if runtime not in {"npx", "uvx"}:
@@ -218,6 +233,7 @@ def build_server_spec(
         arguments=arguments,
         environment=environment,
         stateful=stateful,
+        access_key=access_key or new_mcp_access_key(),
     )
 
 
@@ -240,6 +256,7 @@ def build_updated_spec(payload: UpdateServerRequest, existing: ServerSpec) -> Se
         args=payload.args,
         environment=parse_environment(payload.env),
         stateful=payload.stateful,
+        access_key=existing.access_key,
     )
 
 
@@ -282,15 +299,25 @@ class Store:
                 arguments_json TEXT NOT NULL,
                 environment_json TEXT NOT NULL,
                 stateful INTEGER NOT NULL,
+                access_key TEXT NOT NULL,
                 status TEXT NOT NULL
             )
             """
         )
+        columns = {row[1] for row in self.connection.execute("PRAGMA table_info(servers)")}
+        if "access_key" not in columns:
+            self.connection.execute("ALTER TABLE servers ADD COLUMN access_key TEXT")
+        missing_access_keys = self.connection.execute(
+            "SELECT slug FROM servers WHERE access_key IS NULL OR access_key = ''"
+        ).fetchall()
+        for (slug,) in missing_access_keys:
+            self.connection.execute("UPDATE servers SET access_key = ? WHERE slug = ?", (new_mcp_access_key(), slug))
         self.connection.commit()
 
     def insert(self, spec: ServerSpec, status: str) -> None:
         self.connection.execute(
-            "INSERT INTO servers VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO servers (slug, name, runtime, arguments_json, environment_json, stateful, access_key, status) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 spec.slug,
                 spec.name,
@@ -298,6 +325,7 @@ class Store:
                 json.dumps(spec.arguments),
                 json.dumps(spec.environment),
                 int(spec.stateful),
+                spec.access_key,
                 status,
             ),
         )
@@ -305,7 +333,7 @@ class Store:
 
     def list(self) -> list[tuple[ServerSpec, str]]:
         rows = self.connection.execute(
-            "SELECT slug, name, runtime, arguments_json, environment_json, stateful, status "
+            "SELECT slug, name, runtime, arguments_json, environment_json, stateful, access_key, status "
             "FROM servers ORDER BY name COLLATE NOCASE"
         ).fetchall()
         return [
@@ -317,15 +345,16 @@ class Store:
                     arguments=json.loads(row[3]),
                     environment=json.loads(row[4]),
                     stateful=bool(row[5]),
+                    access_key=row[6],
                 ),
-                row[6],
+                row[7],
             )
             for row in rows
         ]
 
     def get(self, slug: str) -> ServerSpec | None:
         row = self.connection.execute(
-            "SELECT slug, name, runtime, arguments_json, environment_json, stateful FROM servers WHERE slug = ?", (slug,)
+            "SELECT slug, name, runtime, arguments_json, environment_json, stateful, access_key FROM servers WHERE slug = ?", (slug,)
         ).fetchone()
         if row is None:
             return None
@@ -336,11 +365,12 @@ class Store:
             arguments=json.loads(row[3]),
             environment=json.loads(row[4]),
             stateful=bool(row[5]),
+            access_key=row[6],
         )
 
     def update(self, spec: ServerSpec, status: str) -> bool:
         cursor = self.connection.execute(
-            "UPDATE servers SET name = ?, runtime = ?, arguments_json = ?, environment_json = ?, stateful = ?, status = ? "
+            "UPDATE servers SET name = ?, runtime = ?, arguments_json = ?, environment_json = ?, stateful = ?, access_key = ?, status = ? "
             "WHERE slug = ?",
             (
                 spec.name,
@@ -348,6 +378,7 @@ class Store:
                 json.dumps(spec.arguments),
                 json.dumps(spec.environment),
                 int(spec.stateful),
+                spec.access_key,
                 status,
                 spec.slug,
             ),
@@ -373,7 +404,7 @@ def public_server(spec: ServerSpec, status: str) -> dict[str, Any]:
         "environment": spec.environment,
         "stateful": spec.stateful,
         "status": status,
-        "endpoint": f"{PUBLIC_ORIGIN}/{spec.slug}/mcp",
+        "endpoint": f"{PUBLIC_ORIGIN}/{spec.slug}/{spec.access_key}/mcp",
         "managed": True,
     }
 
@@ -481,10 +512,7 @@ def create_app(
             raise HTTPException(status_code=404, detail="服务不存在")
         runtime.remove(slug)
 
-    @app.api_route("/proxy/{slug}/mcp", methods=["GET", "POST", "DELETE"])
-    async def proxy_mcp(slug: str, request: Request) -> StreamingResponse:
-        if not SLUG_RE.fullmatch(slug) or not store.exists(slug):
-            raise HTTPException(status_code=404, detail="服务不存在")
+    async def forward_mcp(slug: str, request: Request) -> StreamingResponse:
         forwarded_headers = forwarded_mcp_headers(slug, request.headers)
         client = httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=10.0))
         try:
@@ -518,6 +546,18 @@ def create_app(
             headers=response_headers,
             background=BackgroundTask(close_upstream),
         )
+
+    @app.api_route("/proxy/{slug}/mcp", methods=["GET", "POST", "DELETE"])
+    async def proxy_mcp(slug: str, request: Request) -> StreamingResponse:
+        spec = store.get(slug) if SLUG_RE.fullmatch(slug) else None
+        local_legacy_proxy = (
+            request.client
+            and request.client.host in {"127.0.0.1", "::1"}
+            and not request.headers.get("x-mcp-access-key")
+        )
+        if spec is None or not (accepts_mcp_access_key(spec, request.headers.get("x-mcp-access-key")) or local_legacy_proxy):
+            raise HTTPException(status_code=404, detail="服务不存在")
+        return await forward_mcp(slug, request)
 
     @app.get("/")
     def panel() -> FileResponse:

@@ -1,3 +1,6 @@
+import re
+import sqlite3
+
 from fastapi.testclient import TestClient
 
 
@@ -111,7 +114,7 @@ def test_imported_npx_config_becomes_an_isolated_streamable_http_service(tmp_pat
     assert response.status_code == 201
     created = response.json()
     assert created["slug"] == "github"
-    assert created["endpoint"] == "https://mcp.942645.xyz/github/mcp"
+    assert re.fullmatch(r"https://mcp\.942645\.xyz/github/[A-Za-z0-9_-]{32}/mcp", created["endpoint"])
     assert created["environment"] == {"GITHUB_PERSONAL_ACCESS_TOKEN": "secret-value"}
 
     spec, launch = runtime.launches[0]
@@ -189,7 +192,10 @@ def test_chinese_display_name_gets_a_stable_url_slug(tmp_path):
     server = response.json()
     assert server["name"] == "时间服务"
     assert server["slug"].startswith("mcp-")
-    assert server["endpoint"].endswith(f"/{server['slug']}/mcp")
+    assert re.fullmatch(
+        rf"https://mcp\.942645\.xyz/{re.escape(server['slug'])}/[A-Za-z0-9_-]{{32}}/mcp",
+        server["endpoint"],
+    )
 
 
 def test_panel_lists_full_environment_to_an_authenticated_administrator(tmp_path):
@@ -249,7 +255,7 @@ def test_panel_edits_a_service_with_a_full_visible_environment_replacement(tmp_p
     assert updated.status_code == 200
     assert updated.json()["name"] == "Private notes v2"
     assert updated.json()["slug"] == "private-notes"
-    assert updated.json()["endpoint"] == "https://mcp.942645.xyz/private-notes/mcp"
+    assert updated.json()["endpoint"] == created.json()["endpoint"]
     assert updated.json()["environment"] == {"NOTES_TOKEN": "replaced-secret", "ADDED_TOKEN": "new-secret"}
 
     spec, launch = runtime.replacements[0]
@@ -301,7 +307,7 @@ def test_panel_has_no_platform_owned_services_and_allows_frontend_managed_grok(t
     assert created.status_code == 201
     assert created.json()["slug"] == "grok-search"
     assert created.json()["managed"] is True
-    assert created.json()["endpoint"] == "https://mcp.942645.xyz/grok-search/mcp"
+    assert re.fullmatch(r"https://mcp\.942645\.xyz/grok-search/[A-Za-z0-9_-]{32}/mcp", created.json()["endpoint"])
     assert runtime.launches[0][0].arguments == ["grok-search-rs-pc@latest"]
 
     deleted = client.delete("/api/servers/grok-search")
@@ -321,6 +327,50 @@ def test_proxy_never_forwards_client_supplied_upstream_keys():
 
     assert forwarded_mcp_headers("grok-search", request_headers) == {"Accept": "application/json"}
     assert forwarded_mcp_headers("github", request_headers) == {"Accept": "application/json"}
+
+
+def test_proxy_requires_the_service_url_key_not_an_authorization_header(tmp_path):
+    client = authenticated_client(make_app(tmp_path, FakeRuntime()))
+    created = client.post(
+        "/api/servers",
+        json={"name": "GitHub", "command": "npx", "args": ["github-mcp"]},
+    )
+
+    assert created.status_code == 201
+    assert client.post(
+        "/proxy/github/mcp",
+        headers={"Authorization": "Basic legacy-client-credential"},
+    ).status_code == 404
+    assert client.post(
+        "/proxy/github/mcp",
+        headers={"X-MCP-Access-Key": "wrong-key"},
+    ).status_code == 404
+
+
+def test_existing_servers_receive_a_stable_url_key_during_database_migration(tmp_path):
+    database = tmp_path / "panel.sqlite3"
+    connection = sqlite3.connect(database)
+    connection.executescript(
+        """
+        CREATE TABLE servers (
+            slug TEXT PRIMARY KEY, name TEXT NOT NULL, runtime TEXT NOT NULL,
+            arguments_json TEXT NOT NULL, environment_json TEXT NOT NULL,
+            stateful INTEGER NOT NULL, status TEXT NOT NULL
+        );
+        INSERT INTO servers VALUES (
+            'legacy-search', 'Legacy search', 'npx', '[\"search-mcp\"]', '{}', 0, 'running'
+        );
+        """
+    )
+    connection.commit()
+    connection.close()
+
+    client = authenticated_client(make_app(tmp_path, FakeRuntime()))
+    listed = client.get("/api/servers")
+
+    assert listed.status_code == 200
+    endpoint = listed.json()[0]["endpoint"]
+    assert re.fullmatch(r"https://mcp\.942645\.xyz/legacy-search/[A-Za-z0-9_-]{32}/mcp", endpoint)
 
 
 def test_panel_page_is_served(tmp_path):
