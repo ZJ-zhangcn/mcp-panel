@@ -74,7 +74,7 @@
         <label class="full"><span>参数</span><textarea id="args" required placeholder="每行一个参数，例如：\n-y\n@modelcontextprotocol/server-github"></textarea><span class="field-hint">npx 的 <code>-y</code> 可写可不写，系统会自动补齐。</span></label>
         <label class="full"><span>环境变量（可选）</span><textarea id="env" placeholder="API_KEY=...&#10;BASE_URL=https://api.example.com"></textarea><span class="field-hint" id="env-hint">KEY=value，每行一个；也兼容 JSON 对象。编辑时会回显完整配置，保存时以表单内容为准。</span></label>
       </div>
-      <label class="switch"><input id="stateful" type="checkbox"><span>需要保持 MCP 会话</span></label>
+      <label class="switch"><input id="stateful" type="checkbox" checked><span>保持 MCP 会话（推荐）</span></label>
       <div class="actions"><button class="secondary" type="button" id="cancel">取消</button><button class="primary" id="save-server" type="submit">创建并启动</button></div>
     </form>
   </dialog>

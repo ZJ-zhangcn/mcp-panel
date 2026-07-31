@@ -97,6 +97,12 @@ def test_embedded_login_protects_the_panel_api_and_uses_a_session_cookie(tmp_pat
     assert client.get("/api/servers").status_code == 401
 
 
+def test_panel_defaults_new_mcp_services_to_stateful_transport(tmp_path):
+    page = browser_client(make_app(tmp_path, FakeRuntime())).get("/")
+
+    assert '<input id="stateful" type="checkbox" checked>' in page.text
+
+
 def test_imported_npx_config_becomes_an_isolated_streamable_http_service(tmp_path):
     runtime = FakeRuntime()
     client = authenticated_client(make_app(tmp_path, runtime))
@@ -131,6 +137,9 @@ def test_imported_npx_config_becomes_an_isolated_streamable_http_service(tmp_pat
         "/mcp",
         "--healthEndpoint",
         "/healthz",
+        "--stateful",
+        "--sessionTimeout",
+        "120000",
     ]
     assert launch.environment == {"GITHUB_PERSONAL_ACCESS_TOKEN": "secret-value"}
 

@@ -37,7 +37,7 @@ class ServerSpec:
     runtime: str
     arguments: list[str]
     environment: dict[str, str]
-    stateful: bool = False
+    stateful: bool = True
     access_key: str = ""
 
 
@@ -69,7 +69,7 @@ class CreateServerRequest(BaseModel):
     command: str
     args: list[str] = Field(min_length=1, max_length=64)
     env: dict[str, str] | str = Field(default_factory=dict)
-    stateful: bool = False
+    stateful: bool = True
 
 
 class UpdateServerRequest(BaseModel):
@@ -77,7 +77,7 @@ class UpdateServerRequest(BaseModel):
     command: str
     args: list[str] = Field(min_length=1, max_length=64)
     env: dict[str, str] | str = Field(default_factory=dict)
-    stateful: bool = False
+    stateful: bool = True
 
 
 class LoginRequest(BaseModel):
