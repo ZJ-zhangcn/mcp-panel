@@ -1,0 +1,17 @@
+FROM python:3.11-slim
+
+WORKDIR /app
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1
+
+COPY pyproject.toml ./
+RUN pip install \
+    'docker>=7.1.0' \
+    'fastapi>=0.115.0' \
+    'httpx>=0.28.0' \
+    'uvicorn[standard]>=0.30.0'
+
+COPY app ./app
+EXPOSE 8080
+CMD ["uvicorn", "app.main:create_production_app", "--factory", "--host", "0.0.0.0", "--port", "8080"]

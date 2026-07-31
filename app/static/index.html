@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>MCP 服务台</title>
+  <style>
+    :root { color-scheme: dark; --bg:#101211; --panel:#171a18; --panel2:#1e231f; --line:#303a33; --text:#ecf2ed; --muted:#9aaba0; --green:#53dc8b; --green2:#103b27; --danger:#ff8e8e; }
+    * { box-sizing:border-box; }
+    body { margin:0; background:radial-gradient(circle at top right,#183424 0,transparent 30rem),var(--bg); color:var(--text); font:14px/1.5 ui-sans-serif,system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif; }
+    button,input,select,textarea { font:inherit; } button { cursor:pointer; }
+    .shell { width:min(1080px,calc(100% - 32px)); margin:auto; }
+    header { display:flex; align-items:center; justify-content:space-between; gap:16px; padding:30px 0 23px; border-bottom:1px solid var(--line); }
+    .brand { display:flex; gap:11px; align-items:center; } .probe { width:11px; height:11px; border-radius:99px; background:var(--green); box-shadow:0 0 18px #53dc8b; }
+    h1 { font-size:18px; margin:0; letter-spacing:.02em; } .subtitle { margin:2px 0 0; color:var(--muted); font-size:12px; }
+    main { padding:28px 0 60px; } .toolbar { display:flex; align-items:end; justify-content:space-between; gap:16px; margin-bottom:18px; }
+    h2 { font-size:14px; margin:0 0 4px; } .hint { color:var(--muted); margin:0; }
+    .primary,.secondary,.danger { border:1px solid var(--line); border-radius:7px; padding:9px 13px; color:var(--text); background:var(--panel2); }
+    .primary { border-color:#3bd978; color:#07160c; background:var(--green); font-weight:700; } .secondary:hover { border-color:#5b6d60; } .danger { color:var(--danger); }
+    #servers { display:grid; grid-template-columns:repeat(auto-fit,minmax(315px,1fr)); gap:12px; } .card { padding:17px; border:1px solid var(--line); background:linear-gradient(140deg,var(--panel),#151815); border-radius:9px; }
+    .card-head { display:flex; justify-content:space-between; gap:12px; align-items:start; } .name { margin:0; font-size:16px; } .meta { color:var(--muted); font-size:12px; margin-top:2px; }
+    .badge { color:var(--green); background:var(--green2); padding:3px 8px; font-size:11px; border-radius:20px; } .endpoint { display:flex; gap:8px; margin:15px 0; }
+    code { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; background:#0d100e; border:1px solid #28312b; border-radius:5px; padding:8px; color:#b6d8c0; font-size:12px; }
+    .copy { padding:6px 8px; } .card-foot { display:flex; align-items:center; justify-content:space-between; color:var(--muted); font-size:12px; } .card-controls { display:flex; gap:7px; }
+    .empty { grid-column:1/-1; padding:52px 20px; border:1px dashed var(--line); border-radius:9px; text-align:center; color:var(--muted); }
+    dialog { width:min(650px,calc(100% - 26px)); padding:0; border:1px solid #3a4b3f; border-radius:10px; color:var(--text); background:var(--panel); box-shadow:0 20px 80px #000b; } dialog::backdrop { background:#050705b8; }
+    .dialog-head { display:flex; align-items:start; justify-content:space-between; padding:20px 22px; border-bottom:1px solid var(--line); } .dialog-head h2 { font-size:17px; }.icon-close { padding:3px 8px; background:none; border:0; color:var(--muted); font-size:20px; }
+    form { padding:20px 22px 22px; } .import { padding:13px; background:#121612; border:1px solid var(--line); border-radius:7px; margin-bottom:18px; } .import summary { color:#c5d5c8; cursor:pointer; } .grid { display:grid; grid-template-columns:1fr 1fr; gap:14px; } label { display:grid; gap:6px; color:#c9d6cc; font-size:12px; } .full { grid-column:1/-1; }
+    input,select,textarea { width:100%; color:var(--text); background:#0d100e; border:1px solid #344038; border-radius:6px; padding:9px 10px; } textarea { min-height:84px; resize:vertical; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12px; } .field-hint { color:var(--muted); font-size:11px; }
+    .switch { display:flex; align-items:center; gap:8px; margin-top:16px; color:var(--muted); } .switch input { width:auto; accent-color:var(--green); } .actions { display:flex; justify-content:flex-end; gap:9px; margin-top:20px; } #notice { min-height:20px; margin:12px 0 0; color:var(--muted); } #notice.error { color:var(--danger); }
+    @media (max-width:560px) { .shell { width:min(100% - 24px,1080px); } header { padding-top:18px; } .toolbar { align-items:start; flex-direction:column; } .grid { grid-template-columns:1fr; } .full { grid-column:auto; } .endpoint { flex-wrap:wrap; } code { flex-basis:100%; } }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <header>
+      <div class="brand"><i class="probe" aria-hidden="true"></i><div><h1>MCP 服务台</h1><p class="subtitle">把 npx / uvx MCP 托管为远程 Streamable HTTP</p></div></div>
+      <button class="primary" id="open-create">新增服务</button>
+    </header>
+    <main>
+      <section class="toolbar" aria-labelledby="server-title"><div><h2 id="server-title">已托管服务</h2><p class="hint">每个服务独立运行；密钥仅保存在服务器，不会在页面回显。</p></div><button class="secondary" id="refresh">刷新状态</button></section>
+      <div id="servers" aria-live="polite"></div>
+      <p id="notice" role="status"></p>
+    </main>
+  </div>
+  <dialog id="server-dialog" aria-labelledby="dialog-title">
+    <div class="dialog-head"><div><h2 id="dialog-title">新增 MCP 服务</h2><p class="subtitle">创建后会得到专属的远程 Streamable HTTP 地址。</p></div><button class="icon-close" type="button" id="close-dialog" aria-label="关闭">×</button></div>
+    <form id="server-form">
+      <details class="import"><summary>导入配置</summary><label><span class="field-hint">粘贴标准 MCP JSON（可包含 mcpServers）</span><textarea id="import-json" placeholder='{"command":"npx","args":["-y","package-name"],"env":{}}'></textarea></label><div class="actions"><button class="secondary" type="button" id="apply-import">填入表单</button></div></details>
+      <div class="grid">
+        <label><span>显示名称</span><input id="name" required maxlength="80" placeholder="例如 GitHub"></label>
+        <label><span>运行时</span><select id="command"><option value="npx">npx（Node.js）</option><option value="uvx">uvx（Python）</option></select></label>
+        <label class="full"><span>参数</span><textarea id="args" required placeholder="每行一个参数，例如：\n-y\n@modelcontextprotocol/server-github"></textarea><span class="field-hint">npx 的 <code>-y</code> 可写可不写，系统会自动补齐。</span></label>
+        <label class="full"><span>环境变量（可选）</span><textarea id="env" placeholder='{"API_KEY":"..."}'></textarea><span class="field-hint">仅在创建时写入，服务列表只显示变量名称。</span></label>
+      </div>
+      <label class="switch"><input id="stateful" type="checkbox"><span>需要保持 MCP 会话</span></label>
+      <div class="actions"><button class="secondary" type="button" id="cancel">取消</button><button class="primary" type="submit">创建并启动</button></div>
+    </form>
+  </dialog>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const dialog = $('server-dialog'), notice = $('notice'), servers = $('servers');
+    const setNotice = (text = '', error = false) => { notice.textContent = text; notice.classList.toggle('error', error); };
+    const escapeText = (value) => String(value || '');
+    const request = async (url, options = {}) => { const response = await fetch(url, options); const body = response.status === 204 ? null : await response.json().catch(() => ({})); if (!response.ok) throw new Error(body.detail || '请求失败'); return body; };
+    const render = (items) => {
+      servers.replaceChildren();
+      if (!items.length) { const empty = document.createElement('div'); empty.className = 'empty'; empty.textContent = '还没有服务。点击“新增服务”，粘贴你现有的 npx 或 uvx MCP 配置即可。'; servers.append(empty); return; }
+      for (const item of items) {
+        const card = document.createElement('article'); card.className = 'card';
+        const head = document.createElement('div'); head.className = 'card-head';
+        const title = document.createElement('div'); const name = document.createElement('h3'); name.className = 'name'; name.textContent = escapeText(item.name); const meta = document.createElement('div'); meta.className = 'meta'; meta.textContent = `${item.runtime} · ${item.stateful ? '会话保持' : '无状态'} · ${item.env_keys.length ? '密钥 ' + item.env_keys.join(', ') : '无密钥'}`; title.append(name, meta);
+        const badge = document.createElement('span'); badge.className = 'badge'; badge.textContent = item.status === 'running' ? '运行中' : item.status; head.append(title, badge);
+        const endpoint = document.createElement('div'); endpoint.className = 'endpoint'; const code = document.createElement('code'); code.textContent = item.endpoint; const copy = document.createElement('button'); copy.className = 'secondary copy'; copy.type = 'button'; copy.textContent = '复制'; copy.onclick = async () => { await navigator.clipboard.writeText(item.endpoint); setNotice('已复制远程 MCP 地址。'); }; endpoint.append(code, copy);
+        const foot = document.createElement('div'); foot.className = 'card-foot'; const sub = document.createElement('span'); sub.textContent = `/${item.slug}/mcp`; const verify = document.createElement('button'); verify.className = 'secondary'; verify.type = 'button'; verify.textContent = '验证'; verify.onclick = async () => { try { const checked = await request(`api/servers/${item.slug}/verify`, {method:'POST'}); setNotice(`${item.name} 已验证：发现 ${checked.tool_count} 个工具。`); } catch (error) { setNotice(error.message, true); } }; const del = document.createElement('button'); del.className = 'danger'; del.type = 'button'; del.textContent = '删除'; del.onclick = async () => { if (!confirm(`删除“${item.name}”及其运行容器？`)) return; try { await request(`api/servers/${item.slug}`, {method:'DELETE'}); setNotice('已删除服务。'); await load(); } catch (error) { setNotice(error.message, true); } }; const controls = document.createElement('div'); controls.className = 'card-controls'; controls.append(verify, del); foot.append(sub, controls);
+        card.append(head, endpoint, foot); servers.append(card);
+      }
+    };
+    const load = async () => { try { const data = await request('api/servers'); render(data); } catch (error) { setNotice(error.message, true); } };
+    const closeDialog = () => dialog.close();
+    $('open-create').onclick = () => { $('server-form').reset(); $('import-json').value = ''; dialog.showModal(); $('name').focus(); };
+    $('close-dialog').onclick = closeDialog; $('cancel').onclick = closeDialog; $('refresh').onclick = load;
+    $('apply-import').onclick = () => { try { let config = JSON.parse($('import-json').value); if (config.mcpServers) { const entries = Object.entries(config.mcpServers); if (entries.length !== 1) throw new Error('请一次导入一个 mcpServers 条目'); const [name, value] = entries[0]; config = {...value, name: config.name || name}; } if (!config.command || !Array.isArray(config.args)) throw new Error('需要 command 和 args 字段'); $('name').value = config.name || $('name').value; $('command').value = config.command; $('args').value = config.args.join('\n'); $('env').value = JSON.stringify(config.env || {}, null, 2); setNotice('配置已填入表单。'); } catch (error) { setNotice(error.message, true); } };
+    $('server-form').onsubmit = async (event) => { event.preventDefault(); let env = {}; try { env = $('env').value.trim() ? JSON.parse($('env').value) : {}; if (!env || Array.isArray(env) || typeof env !== 'object') throw new Error('环境变量应为 JSON 对象'); const result = await request('api/servers', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({name:$('name').value, command:$('command').value, args:$('args').value.split('\n').map(v => v.trim()).filter(Boolean), env, stateful:$('stateful').checked}) }); closeDialog(); setNotice(`已启动 ${result.name}：${result.endpoint}`); await load(); } catch (error) { setNotice(error.message, true); } };
+    load();
+  </script>
+</body>
+</html>
