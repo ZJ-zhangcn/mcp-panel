@@ -25,8 +25,8 @@
     .primary,.secondary,.danger { border:1px solid var(--line); border-radius:7px; padding:9px 13px; color:var(--text); background:var(--panel2); }
     .primary { border-color:#3bd978; color:#07160c; background:var(--green); font-weight:700; } .secondary:hover { border-color:#5b6d60; } .danger { color:var(--danger); }
     #servers { display:grid; grid-template-columns:repeat(auto-fit,minmax(315px,1fr)); gap:12px; } .card { padding:17px; border:1px solid var(--line); background:linear-gradient(140deg,var(--panel),#151815); border-radius:9px; }
-    .card-head { display:flex; justify-content:space-between; gap:12px; align-items:start; } .name { margin:0; font-size:16px; } .meta { color:var(--muted); font-size:12px; margin-top:2px; }
-    .badge { color:var(--green); background:var(--green2); padding:3px 8px; font-size:11px; border-radius:20px; } .endpoint { display:flex; gap:8px; margin:15px 0; }
+    .card-head { display:flex; justify-content:space-between; gap:12px; align-items:start; } .name { margin:0; font-size:16px; }
+    .endpoint { display:flex; gap:8px; margin:15px 0; }
     code { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; background:#0d100e; border:1px solid #28312b; border-radius:5px; padding:8px; color:#b6d8c0; font-size:12px; }
     .copy { padding:6px 8px; } .card-foot { display:flex; align-items:center; justify-content:space-between; color:var(--muted); font-size:12px; } .card-controls { display:flex; gap:7px; align-items:center; }
     .empty { grid-column:1/-1; padding:52px 20px; border:1px dashed var(--line); border-radius:9px; text-align:center; color:var(--muted); }
@@ -59,7 +59,7 @@
       <div class="header-actions"><button class="secondary" id="logout" type="button">退出登录</button><button class="primary" id="open-create" type="button">新增服务</button></div>
     </header>
     <main>
-      <section class="toolbar" aria-labelledby="server-title"><div><h2 id="server-title">已托管服务</h2><p class="hint">每个服务独立运行；密钥仅保存在服务器，不会在页面回显。</p></div><button class="secondary" id="refresh" type="button">刷新状态</button></section>
+      <section class="toolbar" aria-labelledby="server-title"><div><h2 id="server-title">已托管服务</h2><p class="hint">每个服务独立运行；密钥仅保存在服务器，不会在页面回显。</p></div></section>
       <div id="servers" aria-live="polite"></div>
       <p id="notice" role="status"></p>
     </main>
@@ -99,8 +99,8 @@
       for (const item of items) {
         const card = document.createElement('article'); card.className = 'card';
         const head = document.createElement('div'); head.className = 'card-head';
-        const title = document.createElement('div'); const name = document.createElement('h3'); name.className = 'name'; name.textContent = escapeText(item.name); const meta = document.createElement('div'); meta.className = 'meta'; meta.textContent = `${item.runtime} · ${item.stateful ? '会话保持' : '无状态'} · ${item.env_keys.length ? '密钥 ' + item.env_keys.join(', ') : '无密钥'}`; title.append(name, meta);
-        const badge = document.createElement('span'); badge.className = 'badge'; badge.textContent = item.status === 'running' ? '运行中' : item.status; head.append(title, badge);
+        const title = document.createElement('div'); const name = document.createElement('h3'); name.className = 'name'; name.textContent = escapeText(item.name); title.append(name);
+        head.append(title);
         const endpoint = document.createElement('div'); endpoint.className = 'endpoint'; const code = document.createElement('code'); code.textContent = item.endpoint; const copy = document.createElement('button'); copy.className = 'secondary copy'; copy.type = 'button'; copy.textContent = '复制'; copy.onclick = async () => { await navigator.clipboard.writeText(item.endpoint); setNotice('已复制远程 MCP 地址。'); }; endpoint.append(code, copy);
         const foot = document.createElement('div'); foot.className = 'card-foot';
         const sub = document.createElement('span'); sub.textContent = `/${item.slug}/mcp`;
@@ -117,7 +117,7 @@
     $('login-form').onsubmit = async (event) => { event.preventDefault(); const submit = $('login-submit'); submit.disabled = true; setLoginNotice(); try { await request('api/auth/login', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({username:$('login-username').value, password:$('login-password').value})}); await load(); } catch (error) { setLoginNotice(error.message); } finally { submit.disabled = false; } };
     $('logout').onclick = async () => { try { await request('api/auth/logout', {method:'POST'}); } catch (_) {} showLogin(); };
     $('open-create').onclick = () => { $('server-form').reset(); $('import-json').value = ''; dialog.showModal(); $('name').focus(); };
-    $('close-dialog').onclick = closeDialog; $('cancel').onclick = closeDialog; $('refresh').onclick = load;
+    $('close-dialog').onclick = closeDialog; $('cancel').onclick = closeDialog;
     $('apply-import').onclick = () => { try { let config = JSON.parse($('import-json').value); if (config.mcpServers) { const entries = Object.entries(config.mcpServers); if (entries.length !== 1) throw new Error('请一次导入一个 mcpServers 条目'); const [name, value] = entries[0]; config = {...value, name: config.name || name}; } if (!config.command || !Array.isArray(config.args)) throw new Error('需要 command 和 args 字段'); $('name').value = config.name || $('name').value; $('command').value = config.command; $('args').value = config.args.join('\n'); $('env').value = Object.entries(config.env || {}).map(([key, value]) => `${key}=${value}`).join('\n'); setNotice('配置已填入表单。'); } catch (error) { setNotice(error.message, true); } };
     $('server-form').onsubmit = async (event) => { event.preventDefault(); try { const result = await request('api/servers', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({name:$('name').value, command:$('command').value, args:$('args').value.split('\n').map(v => v.trim()).filter(Boolean), env:$('env').value, stateful:$('stateful').checked}) }); closeDialog(); setNotice(`已启动 ${result.name}：${result.endpoint}`); await load(); } catch (error) { if (!error.unauthenticated) setNotice(error.message, true); } };
     load();

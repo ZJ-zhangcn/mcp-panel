@@ -251,11 +251,15 @@ def test_panel_page_is_served(tmp_path):
     assert 'id="login-form"' in response.text
 
 
-def test_panel_page_only_renders_user_managed_service_controls(tmp_path):
+def test_panel_page_keeps_service_cards_to_name_address_and_actions(tmp_path):
     page = browser_client(make_app(tmp_path, FakeRuntime())).get("/")
 
     assert "面板内置 · 受保护服务" not in page.text
     assert "controls.append(verify, del)" in page.text
+    assert "const badge =" not in page.text
+    assert "item.runtime" not in page.text
+    assert "item.env_keys" not in page.text
+    assert 'id="refresh"' not in page.text
 
 
 def test_panel_page_accepts_key_value_environment_lines(tmp_path):
