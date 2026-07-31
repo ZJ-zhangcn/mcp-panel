@@ -26,26 +26,7 @@ NPX_IMAGE = "supercorp/supergateway:3.4.3"
 UVX_IMAGE = "supercorp/supergateway:3.4.3-uvx"
 SLUG_RE = re.compile(r"^[a-z][a-z0-9-]{0,47}$")
 ENVIRONMENT_KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-BUILTIN_SERVERS = {
-    "grok-search": {
-        "name": "Grok Search",
-        "slug": "grok-search",
-        "runtime": "内置服务",
-        "arguments": [],
-        "env_keys": [],
-        "stateful": False,
-        "status": "运行状态未知",
-        "endpoint": "https://mcp.942645.xyz/grok-search/mcp",
-        "managed": False,
-    }
-}
 MCP_PROXY_HEADERS = {"accept", "content-type", "mcp-session-id", "last-event-id"}
-BUILTIN_PROXY_HEADERS = {
-    "grok-search": {"x-grok-api-key", "x-tavily-api-key"},
-}
-GROK_GATEWAY_HEADER_RE = re.compile(
-    r'^\s*proxy_set_header\s+(X-(?:Grok|Tavily)-Api-Key)\s+"([^"]*)";\s*$', re.MULTILINE
-)
 
 
 @dataclass(frozen=True)
@@ -74,7 +55,7 @@ class Runtime(Protocol):
 
     def status(self, slug: str) -> str: ...
 
-    def verify(self, slug: str, headers: Mapping[str, str] | None = None) -> dict[str, Any]: ...
+    def verify(self, slug: str) -> dict[str, Any]: ...
 
     def target(self, slug: str) -> str: ...
 
@@ -326,26 +307,8 @@ def public_server(spec: ServerSpec, status: str) -> dict[str, Any]:
     }
 
 
-def public_builtin_server(slug: str, runtime: Runtime) -> dict[str, Any]:
-    server = dict(BUILTIN_SERVERS[slug])
-    server["status"] = runtime.status(slug)
-    return server
-
-
-def forwarded_mcp_headers(slug: str, request_headers: Mapping[str, str]) -> dict[str, str]:
-    allowed = MCP_PROXY_HEADERS | BUILTIN_PROXY_HEADERS.get(slug, set())
-    return {name: value for name, value in request_headers.items() if name.lower() in allowed}
-
-
-def builtin_verify_headers(slug: str) -> dict[str, str]:
-    if slug != "grok-search":
-        return {}
-    path = Path(os.environ.get("MCP_PANEL_GROK_HEADERS_FILE", "/etc/mcp-panel/grok-upstream.conf"))
-    try:
-        source = path.read_text()
-    except OSError:
-        return {}
-    return {name: value for name, value in GROK_GATEWAY_HEADER_RE.findall(source)}
+def forwarded_mcp_headers(_slug: str, request_headers: Mapping[str, str]) -> dict[str, str]:
+    return {name: value for name, value in request_headers.items() if name.lower() in MCP_PROXY_HEADERS}
 
 
 def create_app(
@@ -396,8 +359,6 @@ def create_app(
             spec = build_spec(payload)
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
-        if spec.slug in BUILTIN_SERVERS:
-            raise HTTPException(status_code=409, detail="该名称已被内置服务占用")
         try:
             runtime.ensure_network()
             status = runtime.start(spec, build_launch(spec))
@@ -409,32 +370,28 @@ def create_app(
     @app.get("/api/servers")
     def list_servers(request: Request) -> list[dict[str, Any]]:
         require_admin(request)
-        managed_servers = [public_server(spec, runtime.status(spec.slug)) for spec, _ in store.list()]
-        builtins = [public_builtin_server(slug, runtime) for slug in BUILTIN_SERVERS]
-        return [*builtins, *managed_servers]
+        return [public_server(spec, runtime.status(spec.slug)) for spec, _ in store.list()]
 
     @app.post("/api/servers/{slug}/verify")
     def verify_server(slug: str, request: Request) -> dict[str, Any]:
         require_admin(request)
-        if not SLUG_RE.fullmatch(slug) or (slug not in BUILTIN_SERVERS and not store.exists(slug)):
+        if not SLUG_RE.fullmatch(slug) or not store.exists(slug):
             raise HTTPException(status_code=404, detail="服务不存在")
         try:
-            return runtime.verify(slug, builtin_verify_headers(slug))
+            return runtime.verify(slug)
         except Exception as error:
             raise HTTPException(status_code=502, detail="MCP 握手失败，请检查包名、参数和环境变量") from error
 
     @app.delete("/api/servers/{slug}", status_code=204)
     def delete_server(slug: str, request: Request) -> None:
         require_admin(request)
-        if slug in BUILTIN_SERVERS:
-            raise HTTPException(status_code=403, detail="内置服务不可删除")
         if not SLUG_RE.fullmatch(slug) or not store.delete(slug):
             raise HTTPException(status_code=404, detail="服务不存在")
         runtime.remove(slug)
 
     @app.api_route("/proxy/{slug}/mcp", methods=["GET", "POST", "DELETE"])
     async def proxy_mcp(slug: str, request: Request) -> StreamingResponse:
-        if not SLUG_RE.fullmatch(slug) or (slug not in BUILTIN_SERVERS and not store.exists(slug)):
+        if not SLUG_RE.fullmatch(slug) or not store.exists(slug):
             raise HTTPException(status_code=404, detail="服务不存在")
         forwarded_headers = forwarded_mcp_headers(slug, request.headers)
         client = httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=10.0))

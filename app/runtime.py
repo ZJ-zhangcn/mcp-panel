@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import time
-from typing import TYPE_CHECKING, Any, Mapping
+from typing import TYPE_CHECKING, Any
 
 import docker
 import httpx
@@ -63,8 +63,7 @@ class DockerRuntime:
             return "missing"
 
     def target(self, slug: str) -> str:
-        port = 8080 if slug == "grok-search" else 8000
-        return f"http://{self.container_name(slug)}:{port}"
+        return f"http://{self.container_name(slug)}:8000"
 
     @staticmethod
     def _decode_jsonrpc(response: httpx.Response) -> dict[str, Any]:
@@ -76,20 +75,20 @@ class DockerRuntime:
             return json.loads("\n".join(chunks))
         return response.json()
 
-    def verify(self, slug: str, headers: Mapping[str, str] | None = None) -> dict[str, Any]:
+    def verify(self, slug: str) -> dict[str, Any]:
         deadline = time.monotonic() + 45
         last_error: Exception | None = None
         while time.monotonic() < deadline:
             try:
-                return self._handshake(slug, headers)
+                return self._handshake(slug)
             except (httpx.HTTPError, ValueError, RuntimeError) as error:
                 last_error = error
                 time.sleep(2)
         raise RuntimeError("服务未在 45 秒内完成 MCP 初始化") from last_error
 
-    def _handshake(self, slug: str, headers: Mapping[str, str] | None = None) -> dict[str, Any]:
+    def _handshake(self, slug: str) -> dict[str, Any]:
         base_url = self.target(slug)
-        request_headers = {"Accept": "application/json, text/event-stream", **(headers or {})}
+        request_headers = {"Accept": "application/json, text/event-stream"}
         with httpx.Client(timeout=15) as client:
             initialized = client.post(
                 f"{base_url}/mcp",

@@ -203,80 +203,32 @@ def test_panel_lists_and_deletes_a_service_without_returning_its_secret(tmp_path
     deleted = client.delete("/api/servers/private-notes")
     assert deleted.status_code == 204
     assert runtime.removed == ["private-notes"]
-    assert [server["slug"] for server in client.get("/api/servers").json()] == ["grok-search"]
+    assert client.get("/api/servers").json() == []
 
 
-def test_panel_lists_grok_search_as_a_read_only_builtin_service(tmp_path):
+def test_panel_has_no_platform_owned_services_and_allows_frontend_managed_grok(tmp_path):
     runtime = FakeRuntime()
     client = authenticated_client(make_app(tmp_path, runtime))
 
-    listed = client.get("/api/servers")
+    assert client.get("/api/servers").json() == []
 
-    assert listed.status_code == 200
-    assert listed.json() == [
-        {
-            "name": "Grok Search",
-            "slug": "grok-search",
-            "runtime": "内置服务",
-            "arguments": [],
-            "env_keys": [],
-            "stateful": False,
-            "status": "running",
-            "endpoint": "https://mcp.942645.xyz/grok-search/mcp",
-            "managed": False,
-        }
-    ]
-
-    duplicate = client.post(
+    created = client.post(
         "/api/servers",
-        json={"name": "Grok Search", "command": "npx", "args": ["-y", "other-search-mcp"]},
+        json={"name": "Grok Search", "command": "npx", "args": ["-y", "grok-search-rs-pc@latest"]},
     )
-    assert duplicate.status_code == 409
-    assert runtime.launches == []
+
+    assert created.status_code == 201
+    assert created.json()["slug"] == "grok-search"
+    assert created.json()["managed"] is True
+    assert created.json()["endpoint"] == "https://mcp.942645.xyz/grok-search/mcp"
+    assert runtime.launches[0][0].arguments == ["grok-search-rs-pc@latest"]
 
     deleted = client.delete("/api/servers/grok-search")
-    assert deleted.status_code == 403
-    assert runtime.removed == []
+    assert deleted.status_code == 204
+    assert runtime.removed == ["grok-search"]
 
 
-def test_panel_checks_builtin_grok_through_the_managed_runtime(tmp_path):
-    runtime = FakeRuntime()
-    client = authenticated_client(make_app(tmp_path, runtime))
-
-    listed = client.get("/api/servers")
-    grok = next(server for server in listed.json() if server["slug"] == "grok-search")
-    verified = client.post("/api/servers/grok-search/verify")
-
-    assert grok["managed"] is False
-    assert grok["status"] == "running"
-    assert verified.status_code == 200
-    assert verified.json() == {"status": "ready", "tool_count": 3}
-    assert runtime.verifications == ["grok-search"]
-
-
-def test_builtin_grok_verify_uses_only_its_read_only_gateway_headers(tmp_path, monkeypatch):
-    headers_file = tmp_path / "grok-upstream.conf"
-    headers_file.write_text(
-        'proxy_set_header Authorization "";\n'
-        'proxy_set_header X-Grok-Api-Key "gateway-grok-key";\n'
-        'proxy_set_header X-Tavily-Api-Key "gateway-tavily-key";\n'
-        'proxy_set_header X-Unrelated "must-not-forward";\n'
-    )
-    monkeypatch.setenv("MCP_PANEL_GROK_HEADERS_FILE", str(headers_file))
-    runtime = FakeRuntime()
-    client = authenticated_client(make_app(tmp_path, runtime))
-
-    verified = client.post("/api/servers/grok-search/verify")
-
-    assert verified.status_code == 200
-    assert runtime.verification_headers == [
-        {"X-Grok-Api-Key": "gateway-grok-key", "X-Tavily-Api-Key": "gateway-tavily-key"}
-    ]
-    assert "gateway-grok-key" not in verified.text
-    assert "gateway-tavily-key" not in verified.text
-
-
-def test_grok_proxy_forwards_only_its_gateway_injected_upstream_keys():
+def test_proxy_never_forwards_client_supplied_upstream_keys():
     from app.main import forwarded_mcp_headers
 
     request_headers = {
@@ -286,11 +238,7 @@ def test_grok_proxy_forwards_only_its_gateway_injected_upstream_keys():
         "Authorization": "Basic client-credential",
     }
 
-    assert forwarded_mcp_headers("grok-search", request_headers) == {
-        "Accept": "application/json",
-        "X-Grok-Api-Key": "gateway-only-grok-key",
-        "X-Tavily-Api-Key": "gateway-only-tavily-key",
-    }
+    assert forwarded_mcp_headers("grok-search", request_headers) == {"Accept": "application/json"}
     assert forwarded_mcp_headers("github", request_headers) == {"Accept": "application/json"}
 
 
@@ -303,17 +251,11 @@ def test_panel_page_is_served(tmp_path):
     assert 'id="login-form"' in response.text
 
 
-def test_panel_page_marks_builtin_services_as_read_only(tmp_path):
+def test_panel_page_only_renders_user_managed_service_controls(tmp_path):
     page = browser_client(make_app(tmp_path, FakeRuntime())).get("/")
 
-    assert "item.managed === false" in page.text
-    assert "面板内置 · 受保护服务" in page.text
-
-
-def test_panel_page_allows_builtin_verification_without_a_delete_control(tmp_path):
-    page = browser_client(make_app(tmp_path, FakeRuntime())).get("/")
-
-    assert "controls.append(verify, readonly)" in page.text
+    assert "面板内置 · 受保护服务" not in page.text
+    assert "controls.append(verify, del)" in page.text
 
 
 def test_panel_page_accepts_key_value_environment_lines(tmp_path):
