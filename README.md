@@ -2,8 +2,6 @@
 
 把本地 `npx` / `uvx` stdio MCP 托管为可从公网接入的远程 MCP 服务。通过一个受保护的管理页创建、编辑、验证和删除服务；每个服务同时提供 **Streamable HTTP** 与 **SSE** 两种 transport，客户端复制对应地址即可连接。
 
-当前生产入口：[`https://mcp.942645.xyz/admin/`](https://mcp.942645.xyz/admin/)
-
 ## 能做什么
 
 - 从标准 MCP JSON 或表单导入 `npx`、`uvx` 服务配置
@@ -40,9 +38,9 @@ flowchart LR
 
 | 用途 | 地址 | 认证 |
 | --- | --- | --- |
-| 推荐：Streamable HTTP | `https://mcp.942645.xyz/<slug>/<key>/mcp` | URL 中的专属密钥 |
-| SSE 兼容 | `https://mcp.942645.xyz/<slug>/<key>/sse` | URL 中的专属密钥 |
-| 旧客户端兼容 | `https://mcp.942645.xyz/<slug>/mcp` 或 `/sse` | HTTP Basic Auth |
+| 推荐：Streamable HTTP | `https://<YOUR_MCP_DOMAIN>/<slug>/<key>/mcp` | URL 中的专属密钥 |
+| SSE 兼容 | `https://<YOUR_MCP_DOMAIN>/<slug>/<key>/sse` | URL 中的专属密钥 |
+| 旧客户端兼容 | `https://<YOUR_MCP_DOMAIN>/<slug>/mcp` 或 `/sse` | HTTP Basic Auth |
 
 SSE 客户端只需要配置 `/sse` 地址。服务建立订阅后会在 SSE endpoint 事件中提供对应的 `/message` 地址；客户端按协议使用它，无需手工拼接。
 
@@ -54,58 +52,51 @@ SSE 客户端只需要配置 `/sse` 地址。服务建立订阅后会在 SSE end
 
 - Docker Engine 与 Docker Compose
 - 一个可写 Docker Socket 的部署账号
-- 已配置 HTTPS 的 Nginx 与域名 `mcp.942645.xyz`
+- 已配置 HTTPS 的 Nginx 与域名 `<YOUR_MCP_DOMAIN>`
 - 管理员 Basic Auth 密码文件
 
-本仓库的生产 `compose.yaml` 固定使用以下主机路径：
+### 2. 准备部署配置
 
-```text
-/root/mcp-panel/compose.yaml
-/root/mcp-panel/data/
-/root/nginx/conf.d/mcp.htpasswd
-/var/run/docker.sock
-```
-
-### 2. 初始化管理员认证与数据目录
+开始前按自己的环境调整 [`compose.yaml`](compose.yaml) 中的持久化数据目录、`htpasswd` 文件路径和 Docker Socket 挂载。随后创建管理员账号：
 
 ```bash
-cd /root/mcp-panel
-mkdir -p data /root/nginx/conf.d
+mkdir -p data /path/to/auth
 
 # 交互式创建管理员账号；文件已存在时去掉 -c 以新增用户。
 docker run --rm -it \
-  -v /root/nginx/conf.d:/auth \
+  -v /path/to/auth:/auth \
   --entrypoint htpasswd httpd:2.4 \
   -cB /auth/mcp.htpasswd admin
 ```
 
+在 [`app/main.py`](app/main.py) 中将 `PUBLIC_ORIGIN` 设为 `https://<YOUR_MCP_DOMAIN>`，并确保它与反代域名完全一致。
+
 ### 3. 启动面板
 
 ```bash
-cd /root/mcp-panel
 docker compose pull panel
 docker compose up -d --remove-orphans panel
 ```
 
-面板启动后访问：`https://mcp.942645.xyz/admin/`。
+面板地址：`https://<YOUR_MCP_DOMAIN>/admin/`。
 
 ### 4. 配置 Nginx
 
-部署 [`deploy/mcp.942645.xyz.conf`](deploy/mcp.942645.xyz.conf) 到 Nginx 的站点配置目录。该配置负责：
+以 [`deploy/`](deploy) 内的站点配置为模板，替换域名、证书路径和本机面板上游地址。配置需要：
 
 - 将 `/admin/` 反代到本机面板；
 - 将带专属密钥的 `/mcp`、`/sse`、`/message` 请求转给对应托管服务；
 - 为无密钥的兼容路径启用 HTTP Basic Auth；
 - 禁用 SSE 缓冲，并把长连接读取超时设为一小时。
 
-当前生产环境使用容器化 Nginx，更新配置后执行：
+加载配置前验证并重载 Nginx：
 
 ```bash
-docker exec nginx nginx -t
-docker exec nginx nginx -s reload
+nginx -t
+nginx -s reload
 ```
 
-若使用宿主机 Nginx，请按实际服务管理方式加载同一份配置。此仓库的域名、证书路径与 `PUBLIC_ORIGIN` 已针对 `mcp.942645.xyz` 固定；迁移到其他域名时，需同步调整 [`app/main.py`](app/main.py)、Nginx `server_name` 与证书路径。
+若使用容器化 Nginx，请在对应容器内执行同样的命令。迁移到其他域名时，需同步调整 [`app/main.py`](app/main.py) 中的 `PUBLIC_ORIGIN`、Nginx `server_name` 与证书路径。
 
 ## 创建第一个服务
 
@@ -146,10 +137,9 @@ docker exec nginx nginx -s reload
 生产更新：
 
 ```bash
-cd /root/mcp-panel
 docker compose pull panel
 docker compose up -d --no-deps panel
-docker exec nginx nginx -t
+nginx -t
 ```
 
 ### 查看状态
@@ -189,6 +179,6 @@ uv run pytest -q
 app/main.py                  FastAPI、认证、服务配置与 MCP 转发
 app/runtime.py               Docker 生命周期、握手验证与工具发现
 app/static/index.html        管理界面
-deploy/mcp.942645.xyz.conf   Nginx 站点配置
-compose.yaml                 面板生产部署
+deploy/                     Nginx 站点配置模板
+compose.yaml                 面板部署定义
 ```
