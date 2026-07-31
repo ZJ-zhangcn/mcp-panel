@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import time
+from secrets import token_hex
 from typing import TYPE_CHECKING, Any
 
 import docker
@@ -33,10 +34,10 @@ class DockerRuntime:
         except docker.errors.NotFound:
             self._docker().networks.create(NETWORK, driver="bridge")
 
-    def start(self, spec: ServerSpec, launch: Launch) -> str:
-        self._docker().containers.run(
+    def _run(self, spec: ServerSpec, launch: Launch, name: str):
+        return self._docker().containers.run(
             launch.image,
-            name=self.container_name(spec.slug),
+            name=name,
             command=launch.command,
             detach=True,
             environment=launch.environment,
@@ -46,7 +47,40 @@ class DockerRuntime:
             nano_cpus=1_000_000_000,
             labels={"mcp-panel.managed": "true", "mcp-panel.slug": spec.slug},
         )
+
+    def start(self, spec: ServerSpec, launch: Launch) -> str:
+        self._run(spec, launch, self.container_name(spec.slug))
         return "starting"
+
+    def replace(self, spec: ServerSpec, launch: Launch) -> str:
+        final_name = self.container_name(spec.slug)
+        suffix = token_hex(4)
+        candidate_name = f"{final_name}-candidate-{suffix}"
+        candidate = self._run(spec, launch, candidate_name)
+        try:
+            self._verify_target(self.target_for_name(candidate_name))
+        except Exception:
+            candidate.remove(force=True)
+            raise
+
+        old = None
+        try:
+            old = self._docker().containers.get(final_name)
+        except docker.errors.NotFound:
+            pass
+        old_name = f"{final_name}-previous-{suffix}"
+        if old is not None:
+            old.rename(old_name)
+        try:
+            candidate.rename(final_name)
+        except Exception:
+            if old is not None:
+                old.rename(final_name)
+            candidate.remove(force=True)
+            raise
+        if old is not None:
+            old.remove(force=True)
+        return self.status(spec.slug)
 
     def remove(self, slug: str) -> None:
         try:
@@ -62,8 +96,12 @@ class DockerRuntime:
         except docker.errors.NotFound:
             return "missing"
 
+    @staticmethod
+    def target_for_name(name: str) -> str:
+        return f"http://{name}:8000"
+
     def target(self, slug: str) -> str:
-        return f"http://{self.container_name(slug)}:8000"
+        return self.target_for_name(self.container_name(slug))
 
     @staticmethod
     def _decode_jsonrpc(response: httpx.Response) -> dict[str, Any]:
@@ -76,18 +114,20 @@ class DockerRuntime:
         return response.json()
 
     def verify(self, slug: str) -> dict[str, Any]:
+        return self._verify_target(self.target(slug))
+
+    def _verify_target(self, base_url: str) -> dict[str, Any]:
         deadline = time.monotonic() + 45
         last_error: Exception | None = None
         while time.monotonic() < deadline:
             try:
-                return self._handshake(slug)
+                return self._handshake(base_url)
             except (httpx.HTTPError, ValueError, RuntimeError) as error:
                 last_error = error
                 time.sleep(2)
         raise RuntimeError("服务未在 45 秒内完成 MCP 初始化") from last_error
 
-    def _handshake(self, slug: str) -> dict[str, Any]:
-        base_url = self.target(slug)
+    def _handshake(self, base_url: str) -> dict[str, Any]:
         request_headers = {"Accept": "application/json, text/event-stream"}
         with httpx.Client(timeout=15) as client:
             initialized = client.post(

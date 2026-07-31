@@ -79,3 +79,63 @@ def test_docker_runtime_uses_the_standard_http_port_for_every_panel_managed_serv
 
     assert runtime.target("grok-search") == "http://mcp-managed-grok-search:8000"
     assert runtime.target("github") == "http://mcp-managed-github:8000"
+
+
+def test_docker_runtime_verifies_a_candidate_before_replacing_a_running_service(monkeypatch):
+    from app.runtime import DockerRuntime
+
+    class Container:
+        def __init__(self, name):
+            self.name = name
+            self.status = "running"
+            self.renamed = []
+            self.removed = False
+
+        def reload(self):
+            return None
+
+        def rename(self, name):
+            self.renamed.append(name)
+            self.name = name
+
+        def remove(self, force):
+            assert force is True
+            self.removed = True
+
+    class Containers:
+        def __init__(self):
+            self.old = Container("mcp-managed-github")
+            self.candidate = None
+            self.runs = []
+
+        def run(self, image, **kwargs):
+            self.runs.append((image, kwargs))
+            self.candidate = Container(kwargs["name"])
+            return self.candidate
+
+        def get(self, name):
+            if name == "mcp-managed-github" and self.candidate and self.candidate.name == name:
+                return self.candidate
+            if name == "mcp-managed-github":
+                return self.old
+            raise __import__("docker").errors.NotFound("missing")
+
+    class Client:
+        def __init__(self):
+            self.containers = Containers()
+
+    client = Client()
+    runtime = DockerRuntime(client=client)
+    checked = []
+    monkeypatch.setattr(runtime, "_verify_target", lambda target: checked.append(target) or {"status": "ready"})
+    spec = ServerSpec("GitHub", "github", "npx", ["github-mcp"], {"TOKEN": "new"})
+    launch = Launch("supercorp/supergateway:3.4.3", ["--stdio", "npx -y github-mcp"], {"TOKEN": "new"})
+
+    status = runtime.replace(spec, launch)
+
+    assert status == "running"
+    assert client.containers.runs[0][1]["name"].startswith("mcp-managed-github-candidate-")
+    assert checked == [f"http://{client.containers.runs[0][1]['name']}:8000"]
+    assert client.containers.old.renamed[0].startswith("mcp-managed-github-previous-")
+    assert client.containers.old.removed is True
+    assert client.containers.candidate.name == "mcp-managed-github"

@@ -5,6 +5,7 @@ class FakeRuntime:
     def __init__(self):
         self.launches = []
         self.removed = []
+        self.replacements = []
         self.verifications = []
         self.verification_headers = []
 
@@ -13,6 +14,10 @@ class FakeRuntime:
 
     def start(self, spec, launch):
         self.launches.append((spec, launch))
+        return "running"
+
+    def replace(self, spec, launch):
+        self.replacements.append((spec, launch))
         return "running"
 
     def remove(self, slug):
@@ -206,6 +211,78 @@ def test_panel_lists_and_deletes_a_service_without_returning_its_secret(tmp_path
     assert client.get("/api/servers").json() == []
 
 
+def test_panel_edits_a_service_without_returning_or_requiring_existing_secret_values(tmp_path):
+    runtime = FakeRuntime()
+    client = authenticated_client(make_app(tmp_path, runtime))
+    created = client.post(
+        "/api/servers",
+        json={
+            "name": "Private notes",
+            "command": "npx",
+            "args": ["notes-mcp"],
+            "env": {"NOTES_TOKEN": "old-secret", "REMOVE_ME": "legacy-secret"},
+        },
+    )
+    assert created.status_code == 201
+
+    updated = client.patch(
+        "/api/servers/private-notes",
+        json={
+            "name": "Private notes v2",
+            "command": "uvx",
+            "args": ["notes-mcp", "--safe-mode"],
+            "env": "NOTES_TOKEN=replaced-secret\nADDED_TOKEN=new-secret",
+            "remove_env": ["REMOVE_ME"],
+            "stateful": True,
+        },
+    )
+
+    assert updated.status_code == 200
+    assert updated.json()["name"] == "Private notes v2"
+    assert updated.json()["slug"] == "private-notes"
+    assert updated.json()["endpoint"] == "https://mcp.942645.xyz/private-notes/mcp"
+    assert updated.json()["env_keys"] == ["ADDED_TOKEN", "NOTES_TOKEN"]
+    assert "old-secret" not in updated.text
+    assert "replaced-secret" not in updated.text
+    assert "new-secret" not in updated.text
+
+    spec, launch = runtime.replacements[0]
+    assert spec.slug == "private-notes"
+    assert spec.name == "Private notes v2"
+    assert spec.environment == {"NOTES_TOKEN": "replaced-secret", "ADDED_TOKEN": "new-secret"}
+    assert spec.stateful is True
+    assert launch.image == "supercorp/supergateway:3.4.3-uvx"
+
+    listed = client.get("/api/servers")
+    assert listed.json()[0]["name"] == "Private notes v2"
+    assert "old-secret" not in listed.text
+    assert "replaced-secret" not in listed.text
+    assert "new-secret" not in listed.text
+
+
+def test_panel_keeps_the_old_configuration_when_an_edit_candidate_fails(tmp_path):
+    class FailingReplaceRuntime(FakeRuntime):
+        def replace(self, spec, launch):
+            raise RuntimeError("candidate handshake failed")
+
+    client = authenticated_client(make_app(tmp_path, FailingReplaceRuntime()))
+    client.post(
+        "/api/servers",
+        json={"name": "Stable service", "command": "npx", "args": ["stable-mcp"], "env": {"TOKEN": "old-secret"}},
+    )
+
+    rejected = client.patch(
+        "/api/servers/stable-service",
+        json={"name": "Broken update", "command": "npx", "args": ["broken-mcp"], "env": "TOKEN=new-secret"},
+    )
+
+    assert rejected.status_code == 502
+    listed = client.get("/api/servers").json()
+    assert listed[0]["name"] == "Stable service"
+    assert listed[0]["arguments"] == ["stable-mcp"]
+    assert "old-secret" not in client.get("/api/servers").text
+
+
 def test_panel_has_no_platform_owned_services_and_allows_frontend_managed_grok(tmp_path):
     runtime = FakeRuntime()
     client = authenticated_client(make_app(tmp_path, runtime))
@@ -255,11 +332,19 @@ def test_panel_page_keeps_service_cards_to_name_address_and_actions(tmp_path):
     page = browser_client(make_app(tmp_path, FakeRuntime())).get("/")
 
     assert "面板内置 · 受保护服务" not in page.text
-    assert "controls.append(verify, del)" in page.text
+    assert "controls.append(verify, edit, del)" in page.text
+    assert "const meta" not in page.text
     assert "const badge =" not in page.text
-    assert "item.runtime" not in page.text
-    assert "item.env_keys" not in page.text
     assert 'id="refresh"' not in page.text
+
+
+def test_panel_page_exposes_secure_editing_for_existing_services(tmp_path):
+    page = browser_client(make_app(tmp_path, FakeRuntime())).get("/")
+
+    assert "编辑 MCP 服务" in page.text
+    assert "current ? 'PATCH' : 'POST'" in page.text
+    assert "remove_env" in page.text
+    assert "值不会显示" in page.text
 
 
 def test_panel_page_accepts_key_value_environment_lines(tmp_path):

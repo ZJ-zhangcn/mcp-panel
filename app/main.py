@@ -51,6 +51,8 @@ class Runtime(Protocol):
 
     def start(self, spec: ServerSpec, launch: Launch) -> str: ...
 
+    def replace(self, spec: ServerSpec, launch: Launch) -> str: ...
+
     def remove(self, slug: str) -> None: ...
 
     def status(self, slug: str) -> str: ...
@@ -65,6 +67,15 @@ class CreateServerRequest(BaseModel):
     command: str
     args: list[str] = Field(min_length=1, max_length=64)
     env: dict[str, str] | str = Field(default_factory=dict)
+    stateful: bool = False
+
+
+class UpdateServerRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    command: str
+    args: list[str] = Field(min_length=1, max_length=64)
+    env: dict[str, str] | str | None = None
+    remove_env: list[str] = Field(default_factory=list, max_length=64)
     stateful: bool = False
 
 
@@ -180,11 +191,19 @@ def parse_environment(value: dict[str, str] | str) -> dict[str, str]:
     return environment
 
 
-def build_spec(payload: CreateServerRequest) -> ServerSpec:
-    runtime = payload.command.strip()
+def build_server_spec(
+    *,
+    name: str,
+    slug: str,
+    command: str,
+    args: list[str],
+    environment: dict[str, str],
+    stateful: bool,
+) -> ServerSpec:
+    runtime = command.strip()
     if runtime not in {"npx", "uvx"}:
         raise ValueError("仅支持 npx 或 uvx")
-    arguments = [arg.strip() for arg in payload.args]
+    arguments = [arg.strip() for arg in args]
     if not all(arguments):
         raise ValueError("参数不能包含空值")
     if runtime == "npx":
@@ -193,12 +212,40 @@ def build_spec(payload: CreateServerRequest) -> ServerSpec:
         raise ValueError("请提供 MCP 包名")
     if any("\x00" in arg for arg in arguments):
         raise ValueError("参数包含非法字符")
-    environment = parse_environment(payload.env)
     return ServerSpec(
-        name=payload.name.strip(),
-        slug=slugify(payload.name),
+        name=name.strip(),
+        slug=slug,
         runtime=runtime,
         arguments=arguments,
+        environment=environment,
+        stateful=stateful,
+    )
+
+
+def build_spec(payload: CreateServerRequest) -> ServerSpec:
+    return build_server_spec(
+        name=payload.name,
+        slug=slugify(payload.name),
+        command=payload.command,
+        args=payload.args,
+        environment=parse_environment(payload.env),
+        stateful=payload.stateful,
+    )
+
+
+def build_updated_spec(payload: UpdateServerRequest, existing: ServerSpec) -> ServerSpec:
+    environment = dict(existing.environment)
+    if payload.env is not None:
+        environment.update(parse_environment(payload.env))
+    for key in payload.remove_env:
+        if not ENVIRONMENT_KEY_RE.fullmatch(key):
+            raise ValueError("环境变量名格式不正确")
+        environment.pop(key, None)
+    return build_server_spec(
+        name=payload.name,
+        slug=existing.slug,
+        command=payload.command,
+        args=payload.args,
         environment=environment,
         stateful=payload.stateful,
     )
@@ -284,6 +331,38 @@ class Store:
             for row in rows
         ]
 
+    def get(self, slug: str) -> ServerSpec | None:
+        row = self.connection.execute(
+            "SELECT slug, name, runtime, arguments_json, environment_json, stateful FROM servers WHERE slug = ?", (slug,)
+        ).fetchone()
+        if row is None:
+            return None
+        return ServerSpec(
+            slug=row[0],
+            name=row[1],
+            runtime=row[2],
+            arguments=json.loads(row[3]),
+            environment=json.loads(row[4]),
+            stateful=bool(row[5]),
+        )
+
+    def update(self, spec: ServerSpec, status: str) -> bool:
+        cursor = self.connection.execute(
+            "UPDATE servers SET name = ?, runtime = ?, arguments_json = ?, environment_json = ?, stateful = ?, status = ? "
+            "WHERE slug = ?",
+            (
+                spec.name,
+                spec.runtime,
+                json.dumps(spec.arguments),
+                json.dumps(spec.environment),
+                int(spec.stateful),
+                status,
+                spec.slug,
+            ),
+        )
+        self.connection.commit()
+        return cursor.rowcount == 1
+
     def exists(self, slug: str) -> bool:
         return self.connection.execute("SELECT 1 FROM servers WHERE slug = ?", (slug,)).fetchone() is not None
 
@@ -365,6 +444,27 @@ def create_app(
             store.insert(spec, status)
         except sqlite3.IntegrityError as error:
             raise HTTPException(status_code=409, detail="该名称已存在") from error
+        return public_server(spec, status)
+
+    @app.patch("/api/servers/{slug}")
+    def update_server(slug: str, payload: UpdateServerRequest, request: Request) -> dict[str, Any]:
+        require_admin(request)
+        if not SLUG_RE.fullmatch(slug):
+            raise HTTPException(status_code=404, detail="服务不存在")
+        existing = store.get(slug)
+        if existing is None:
+            raise HTTPException(status_code=404, detail="服务不存在")
+        try:
+            spec = build_updated_spec(payload, existing)
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+        try:
+            runtime.ensure_network()
+            status = runtime.replace(spec, build_launch(spec))
+        except Exception as error:
+            raise HTTPException(status_code=502, detail="新配置验证失败，原服务保持运行") from error
+        if not store.update(spec, status):
+            raise HTTPException(status_code=404, detail="服务不存在")
         return public_server(spec, status)
 
     @app.get("/api/servers")
