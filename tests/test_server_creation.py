@@ -109,7 +109,11 @@ def test_panel_defaults_new_mcp_services_to_stateful_transport(tmp_path):
 
     assert '<input id="stateful" type="checkbox" checked>' in page.text
     assert 'id="form-notice"' in page.text
+    assert 'id="server-form" novalidate' in page.text
     assert "正在创建容器并启动 MCP" in page.text
+    assert "已点击“" in page.text
+    assert "请至少填写一个 MCP 包名或启动参数" in page.text
+    assert "button:not(:disabled)" in page.text
 
 
 def test_create_server_surfaces_runtime_failure_as_a_bad_gateway(tmp_path):
