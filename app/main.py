@@ -530,12 +530,16 @@ def create_app(
             spec = build_spec(payload)
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
+        if store.exists(spec.slug):
+            raise HTTPException(status_code=409, detail="该名称已存在")
         try:
             runtime.ensure_network()
             status = runtime.start(spec, build_launch(spec), build_sse_launch(spec))
             store.insert(spec, status)
         except sqlite3.IntegrityError as error:
             raise HTTPException(status_code=409, detail="该名称已存在") from error
+        except Exception as error:
+            raise HTTPException(status_code=502, detail="MCP 容器启动失败，请检查包名、参数和环境变量") from error
         return public_server(spec, status)
 
     @app.patch("/api/servers/{slug}")

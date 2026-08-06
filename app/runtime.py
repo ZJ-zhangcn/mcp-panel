@@ -53,11 +53,15 @@ class DockerRuntime:
         )
 
     def start(self, spec: ServerSpec, launch: Launch, sse_launch: Launch) -> str:
+        created = []
         try:
-            self._run(spec, launch, self.container_name(spec.slug), "streamable-http")
-            self._run(spec, sse_launch, self.sse_container_name(spec.slug), "sse")
+            created.append(self._run(spec, launch, self.container_name(spec.slug), "streamable-http"))
+            created.append(self._run(spec, sse_launch, self.sse_container_name(spec.slug), "sse"))
         except Exception:
-            self.remove(spec.slug)
+            # Only remove containers created by this attempt.  A name conflict
+            # must never delete an already-running service with the same slug.
+            for container in created:
+                self._remove_container(container)
             raise
         return "starting"
 

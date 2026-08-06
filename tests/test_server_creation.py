@@ -108,6 +108,37 @@ def test_panel_defaults_new_mcp_services_to_stateful_transport(tmp_path):
     page = browser_client(make_app(tmp_path, FakeRuntime())).get("/")
 
     assert '<input id="stateful" type="checkbox" checked>' in page.text
+    assert 'id="form-notice"' in page.text
+    assert "正在创建容器并启动 MCP" in page.text
+
+
+def test_create_server_surfaces_runtime_failure_as_a_bad_gateway(tmp_path):
+    class FailingRuntime(FakeRuntime):
+        def start(self, spec, launch, sse_launch):
+            raise RuntimeError("docker pull failed")
+
+    client = authenticated_client(make_app(tmp_path, FailingRuntime()))
+    response = client.post(
+        "/api/servers",
+        json={"name": "Broken uvx", "command": "uvx", "args": ["missing-mcp"]},
+    )
+
+    assert response.status_code == 502
+    assert response.json() == {"detail": "MCP 容器启动失败，请检查包名、参数和环境变量"}
+    assert client.get("/api/servers").json() == []
+
+
+def test_duplicate_server_name_is_rejected_before_starting_another_runtime(tmp_path):
+    runtime = FakeRuntime()
+    client = authenticated_client(make_app(tmp_path, runtime))
+    payload = {"name": "Same service", "command": "uvx", "args": ["same-mcp"]}
+
+    assert client.post("/api/servers", json=payload).status_code == 201
+    duplicate = client.post("/api/servers", json=payload)
+
+    assert duplicate.status_code == 409
+    assert duplicate.json() == {"detail": "该名称已存在"}
+    assert len(runtime.launches) == 1
 
 
 def test_panel_metadata_and_configured_runtime_are_exposed(tmp_path, monkeypatch):

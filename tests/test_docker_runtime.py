@@ -66,6 +66,50 @@ def test_docker_runtime_creates_an_isolated_restartable_mcp_container():
     assert sse_options["environment"] == {"GITHUB_TOKEN": "private"}
 
 
+def test_docker_runtime_start_does_not_remove_existing_container_on_name_conflict():
+    from app.runtime import DockerRuntime
+
+    class Container:
+        def __init__(self, name):
+            self.name = name
+            self.removed = False
+
+        def remove(self, force):
+            assert force is True
+            self.removed = True
+
+    class Containers:
+        def __init__(self):
+            self.existing = Container("mcp-managed-existing")
+
+        def run(self, _image, **kwargs):
+            assert kwargs["name"] == "mcp-managed-existing"
+            raise RuntimeError("name conflict")
+
+        def get(self, name):
+            if name == "mcp-managed-existing":
+                return self.existing
+            raise __import__("docker").errors.NotFound("missing")
+
+    class Client:
+        def __init__(self):
+            self.containers = Containers()
+
+    client = Client()
+    runtime = DockerRuntime(client=client)
+    spec = ServerSpec("Existing", "existing", "uvx", ["existing-mcp"], {})
+    launch = Launch("uvx-image", ["--stdio", "uvx existing-mcp"], {})
+
+    try:
+        runtime.start(spec, launch, launch)
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("expected the container name conflict")
+
+    assert client.containers.existing.removed is False
+
+
 def test_docker_runtime_defers_docker_connection_until_an_action(monkeypatch):
     from app.runtime import DockerRuntime
 
