@@ -436,6 +436,7 @@ def public_server(spec: ServerSpec, status: str) -> dict[str, Any]:
         "slug": spec.slug,
         "runtime": spec.runtime,
         "arguments": spec.arguments,
+        "configured_package": configured_package(spec),
         "configured_command": configured_command(spec),
         "environment": spec.environment,
         "stateful": spec.stateful,
@@ -452,6 +453,18 @@ def configured_command(spec: ServerSpec) -> str:
         command.append("-y")
     command.extend(spec.arguments)
     return shlex.join(command)
+
+
+def configured_package(spec: ServerSpec) -> str:
+    """Return the configured package reference, separate from its launch command."""
+    package_flags = {"--package", "-p", "--from", "--with"}
+    for index, argument in enumerate(spec.arguments[:-1]):
+        if argument in package_flags:
+            return spec.arguments[index + 1]
+    for argument in spec.arguments:
+        if not argument.startswith("-"):
+            return argument
+    return spec.arguments[0] if spec.arguments else ""
 
 
 def panel_metadata() -> dict[str, str]:

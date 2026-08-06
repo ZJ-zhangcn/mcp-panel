@@ -125,6 +125,7 @@ def test_panel_metadata_and_configured_runtime_are_exposed(tmp_path, monkeypatch
     assert metadata.status_code == 200
     assert metadata.json() == {"name": "mcp-panel", "version": "sha-test123", "revision": "test123"}
     assert created.status_code == 201
+    assert created.json()["configured_package"] == "grok-search-rs-pc@0.2.9"
     assert created.json()["configured_command"] == "npx -y grok-search-rs-pc@0.2.9"
 
 
@@ -506,6 +507,10 @@ def test_panel_page_keeps_service_cards_to_name_address_and_actions(tmp_path):
     assert "controls.append(verify, showTools, edit, del)" in page.text
     assert 'id="panel-version"' in page.text
     assert "configured_command" in page.text
+    assert "configured_package" in page.text
+    assert "配置包 ·" in page.text
+    assert "配置命令 ·" in page.text
+    assert "实际服务版本 ·" in page.text
     assert 'id="refresh"' not in page.text
 
 
