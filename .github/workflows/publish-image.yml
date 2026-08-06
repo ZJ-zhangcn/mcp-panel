@@ -38,6 +38,9 @@ jobs:
           tags: |
             ghcr.io/zj-zhangcn/mcp-panel:latest
             ghcr.io/zj-zhangcn/mcp-panel:sha-${{ github.sha }}
+          build-args: |
+            BUILD_VERSION=sha-${{ github.sha }}
+            BUILD_REVISION=${{ github.sha }}
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}

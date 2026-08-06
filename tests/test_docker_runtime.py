@@ -113,6 +113,44 @@ def test_docker_runtime_exposes_safe_tool_summaries_for_the_panel():
     ]
 
 
+def test_docker_runtime_returns_mcp_server_info_from_handshake(monkeypatch):
+    from app.runtime import DockerRuntime
+
+    class Response:
+        def __init__(self, payload, headers=None):
+            self.payload = payload
+            self.headers = headers or {"content-type": "application/json"}
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self.payload
+
+    class Client:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+        def post(self, _url, *, headers, json):
+            if json.get("method") == "initialize":
+                return Response(
+                    {"result": {"serverInfo": {"name": "grok-search", "version": "0.2.9"}}},
+                    {"content-type": "application/json", "mcp-session-id": "test-session"},
+                )
+            if json.get("method") == "tools/list":
+                return Response({"result": {"tools": []}})
+            return Response({})
+
+    monkeypatch.setattr("app.runtime.httpx.Client", lambda timeout: Client())
+
+    result = DockerRuntime()._handshake("http://mcp:8000")
+
+    assert result["server_info"] == {"name": "grok-search", "version": "0.2.9"}
+
+
 def test_docker_runtime_verifies_a_candidate_before_replacing_a_running_service(monkeypatch):
     from app.runtime import DockerRuntime
 

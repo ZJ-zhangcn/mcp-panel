@@ -41,6 +41,7 @@ class FakeRuntime:
         return {
             "status": "ready",
             "tool_count": 3,
+            "server_info": {"name": "search-mcp", "version": "1.2.3"},
             "tools": [
                 {"name": "search_web", "description": "Search indexed web pages."},
                 {"name": "server_status", "description": ""},
@@ -107,6 +108,24 @@ def test_panel_defaults_new_mcp_services_to_stateful_transport(tmp_path):
     page = browser_client(make_app(tmp_path, FakeRuntime())).get("/")
 
     assert '<input id="stateful" type="checkbox" checked>' in page.text
+
+
+def test_panel_metadata_and_configured_runtime_are_exposed(tmp_path, monkeypatch):
+    monkeypatch.setenv("MCP_PANEL_VERSION", "sha-test123")
+    monkeypatch.setenv("MCP_PANEL_REVISION", "test123")
+    runtime = FakeRuntime()
+    client = authenticated_client(make_app(tmp_path, runtime))
+
+    metadata = client.get("/api/meta")
+    created = client.post(
+        "/api/servers",
+        json={"name": "Search", "command": "npx", "args": ["-y", "grok-search-rs-pc@0.2.9"]},
+    )
+
+    assert metadata.status_code == 200
+    assert metadata.json() == {"name": "mcp-panel", "version": "sha-test123", "revision": "test123"}
+    assert created.status_code == 201
+    assert created.json()["configured_command"] == "npx -y grok-search-rs-pc@0.2.9"
 
 
 def test_imported_npx_config_becomes_an_isolated_streamable_http_service(tmp_path):
@@ -485,8 +504,8 @@ def test_panel_page_keeps_service_cards_to_name_address_and_actions(tmp_path):
 
     assert "面板内置 · 受保护服务" not in page.text
     assert "controls.append(verify, showTools, edit, del)" in page.text
-    assert "const meta" not in page.text
-    assert "const badge =" not in page.text
+    assert 'id="panel-version"' in page.text
+    assert "configured_command" in page.text
     assert 'id="refresh"' not in page.text
 
 
@@ -569,6 +588,7 @@ def test_panel_can_verify_the_actual_mcp_contract_for_a_service(tmp_path):
     assert verified.json() == {
         "status": "ready",
         "tool_count": 3,
+        "server_info": {"name": "search-mcp", "version": "1.2.3"},
         "tools": [
             {"name": "search_web", "description": "Search indexed web pages."},
             {"name": "server_status", "description": ""},

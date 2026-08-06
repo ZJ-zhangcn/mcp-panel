@@ -436,6 +436,7 @@ def public_server(spec: ServerSpec, status: str) -> dict[str, Any]:
         "slug": spec.slug,
         "runtime": spec.runtime,
         "arguments": spec.arguments,
+        "configured_command": configured_command(spec),
         "environment": spec.environment,
         "stateful": spec.stateful,
         "status": status,
@@ -443,6 +444,20 @@ def public_server(spec: ServerSpec, status: str) -> dict[str, Any]:
         "sse_endpoint": f"{PUBLIC_ORIGIN}/{spec.slug}/{spec.access_key}/sse",
         "managed": True,
     }
+
+
+def configured_command(spec: ServerSpec) -> str:
+    command = [spec.runtime]
+    if spec.runtime == "npx":
+        command.append("-y")
+    command.extend(spec.arguments)
+    return shlex.join(command)
+
+
+def panel_metadata() -> dict[str, str]:
+    revision = os.environ.get("MCP_PANEL_REVISION", "dev")
+    version = os.environ.get("MCP_PANEL_VERSION") or revision
+    return {"name": "mcp-panel", "version": version, "revision": revision}
 
 
 def forwarded_mcp_headers(_slug: str, request_headers: Mapping[str, str]) -> dict[str, str]:
@@ -489,6 +504,11 @@ def create_app(
     @app.get("/api/auth/session", status_code=204)
     def session(request: Request) -> None:
         require_admin(request)
+
+    @app.get("/api/meta")
+    def meta(request: Request) -> dict[str, str]:
+        require_admin(request)
+        return panel_metadata()
 
     @app.post("/api/servers", status_code=201)
     def create_server(payload: CreateServerRequest, request: Request) -> dict[str, Any]:

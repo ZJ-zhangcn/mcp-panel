@@ -226,4 +226,10 @@ class DockerRuntime:
             if not isinstance(tools, list):
                 raise RuntimeError("MCP 工具列表格式异常")
             summaries = self._tool_summaries(tools)
-            return {"status": "ready", "tool_count": len(summaries), "tools": summaries}
+            server_info = payload.get("result", {}).get("serverInfo")
+            return {
+                "status": "ready",
+                "tool_count": len(summaries),
+                "server_info": server_info if isinstance(server_info, dict) else None,
+                "tools": summaries,
+            }
