@@ -66,6 +66,19 @@ def make_app(tmp_path, runtime):
     )
 
 
+def test_mcp_proxy_timeout_reads_a_positive_environment_override(monkeypatch):
+    from app.main import mcp_proxy_timeout_seconds
+
+    monkeypatch.setenv("MCP_PROXY_TIMEOUT_SECONDS", "360")
+    assert mcp_proxy_timeout_seconds() == 360.0
+
+    monkeypatch.setenv("MCP_PROXY_TIMEOUT_SECONDS", "not-a-number")
+    assert mcp_proxy_timeout_seconds() == 180.0
+
+    monkeypatch.setenv("MCP_PROXY_TIMEOUT_SECONDS", "0")
+    assert mcp_proxy_timeout_seconds() == 180.0
+
+
 def browser_client(app):
     return TestClient(app, base_url="https://mcp.942645.xyz")
 

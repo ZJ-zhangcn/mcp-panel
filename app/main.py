@@ -32,6 +32,17 @@ MCP_PROXY_TIMEOUT_SECONDS = 180.0
 SSE_SUBSCRIPTION_TIMEOUT_SECONDS = 3600.0
 
 
+def mcp_proxy_timeout_seconds() -> float:
+    raw_value = os.environ.get("MCP_PROXY_TIMEOUT_SECONDS")
+    if raw_value is None:
+        return MCP_PROXY_TIMEOUT_SECONDS
+    try:
+        value = float(raw_value)
+    except (TypeError, ValueError):
+        return MCP_PROXY_TIMEOUT_SECONDS
+    return value if value > 0 else MCP_PROXY_TIMEOUT_SECONDS
+
+
 @dataclass(frozen=True)
 class ServerSpec:
     name: str
@@ -587,7 +598,7 @@ def create_app(
 
     async def forward_mcp(slug: str, transport: str, request: Request) -> StreamingResponse:
         forwarded_headers = forwarded_mcp_headers(slug, request.headers)
-        timeout_seconds = SSE_SUBSCRIPTION_TIMEOUT_SECONDS if transport == "sse" else MCP_PROXY_TIMEOUT_SECONDS
+        timeout_seconds = SSE_SUBSCRIPTION_TIMEOUT_SECONDS if transport == "sse" else mcp_proxy_timeout_seconds()
         client = httpx.AsyncClient(timeout=httpx.Timeout(timeout_seconds, connect=10.0))
         target = runtime.target(slug) if transport == "mcp" else runtime.sse_target(slug)
         try:
