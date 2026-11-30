@@ -123,14 +123,14 @@ class DockerRuntime:
             self._remove_container(self._existing_container(name))
 
     def status(self, slug: str) -> str:
-        states = []
-        for name in (self.container_name(slug), self.sse_container_name(slug)):
-            try:
-                container = self._docker().containers.get(name)
-                container.reload()
-                states.append("running" if container.status == "running" else container.status)
-            except docker.errors.NotFound:
-                states.append("missing")
+        names = (self.container_name(slug), self.sse_container_name(slug))
+        found = {
+            container.name: container.status
+            for container in self._docker().containers.list(
+                all=True, filters={"name": f"^({'|'.join(names)})$"}
+            )
+        }
+        states = [found.get(name, "missing") for name in names]
         if states[0] == states[1]:
             return states[0]
         if "running" in states:
@@ -176,14 +176,15 @@ class DockerRuntime:
         """Poll /healthz until the container reports ready or the deadline passes."""
         deadline = time.monotonic() + 45
         last_error: Exception | None = None
-        while time.monotonic() < deadline:
-            try:
-                response = httpx.get(f"{base_url}/healthz", timeout=5)
-                response.raise_for_status()
-                return
-            except (httpx.HTTPError, ValueError) as error:
-                last_error = error
-                time.sleep(2)
+        with httpx.Client(timeout=5) as client:
+            while time.monotonic() < deadline:
+                try:
+                    response = client.get(f"{base_url}/healthz")
+                    response.raise_for_status()
+                    return
+                except (httpx.HTTPError, ValueError) as error:
+                    last_error = error
+                    time.sleep(2)
         raise RuntimeError("SSE 服务未在 45 秒内就绪") from last_error
 
     @staticmethod
@@ -220,60 +221,66 @@ class DockerRuntime:
     def _verify_target(self, base_url: str) -> dict[str, Any]:
         deadline = time.monotonic() + 45
         last_error: Exception | None = None
-        while time.monotonic() < deadline:
-            try:
-                return self._handshake(base_url)
-            except (httpx.HTTPError, ValueError, RuntimeError) as error:
-                last_error = error
-                time.sleep(2)
+        with httpx.Client(timeout=15) as client:
+            while time.monotonic() < deadline:
+                try:
+                    return self._handshake(base_url, client)
+                except (httpx.HTTPError, ValueError, RuntimeError) as error:
+                    last_error = error
+                    time.sleep(2)
         raise RuntimeError("服务未在 45 秒内完成 MCP 初始化") from last_error
 
-    def _handshake(self, base_url: str) -> dict[str, Any]:
+    def _handshake(self, base_url: str, client: httpx.Client | None = None) -> dict[str, Any]:
+        if client is None:
+            with httpx.Client(timeout=15) as owned_client:
+                return self._handshake(base_url, owned_client)
+        return self._handshake_with_client(base_url, client)
+
+    def _handshake_with_client(self, base_url: str, client: httpx.Client) -> dict[str, Any]:
         request_headers = {"Accept": "application/json, text/event-stream"}
-        with httpx.Client(timeout=15) as client:
-            initialized = client.post(
-                f"{base_url}/mcp",
-                headers=request_headers,
-                json={
-                    "jsonrpc": "2.0",
-                    "id": "panel-initialize",
-                    "method": "initialize",
-                    "params": {
-                        "protocolVersion": "2024-11-05",
-                        "capabilities": {},
-                        "clientInfo": {"name": "mcp-panel", "version": "0.1"},
-                    },
+        initialized = client.post(
+            f"{base_url}/mcp",
+            headers=request_headers,
+            json={
+                "jsonrpc": "2.0",
+                "id": "panel-initialize",
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {},
+                    "clientInfo": {"name": "mcp-panel", "version": "0.1"},
                 },
-            )
-            initialized.raise_for_status()
-            payload = self._decode_jsonrpc(initialized)
-            if "error" in payload:
-                raise RuntimeError("MCP 初始化返回错误")
-            session_id = initialized.headers.get("mcp-session-id")
-            session_headers = {**request_headers, **({"Mcp-Session-Id": session_id} if session_id else {})}
-            notification = client.post(
-                f"{base_url}/mcp",
-                headers=session_headers,
-                json={"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}},
-            )
-            notification.raise_for_status()
-            tools_response = client.post(
-                f"{base_url}/mcp",
-                headers=session_headers,
-                json={"jsonrpc": "2.0", "id": "panel-tools", "method": "tools/list", "params": {}},
-            )
-            tools_response.raise_for_status()
-            tools_payload = self._decode_jsonrpc(tools_response)
-            if "error" in tools_payload:
-                raise RuntimeError("MCP 工具发现返回错误")
-            tools = tools_payload.get("result", {}).get("tools", [])
-            if not isinstance(tools, list):
-                raise RuntimeError("MCP 工具列表格式异常")
-            summaries = self._tool_summaries(tools)
-            server_info = payload.get("result", {}).get("serverInfo")
-            return {
-                "status": "ready",
-                "tool_count": len(summaries),
-                "server_info": server_info if isinstance(server_info, dict) else None,
-                "tools": summaries,
-            }
+            },
+        )
+        initialized.raise_for_status()
+        payload = self._decode_jsonrpc(initialized)
+        if "error" in payload:
+            raise RuntimeError("MCP 初始化返回错误")
+        session_id = initialized.headers.get("mcp-session-id")
+        session_headers = {**request_headers, **({"Mcp-Session-Id": session_id} if session_id else {})}
+        notification = client.post(
+            f"{base_url}/mcp",
+            headers=session_headers,
+            json={"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}},
+        )
+        notification.raise_for_status()
+        tools_response = client.post(
+            f"{base_url}/mcp",
+            headers=session_headers,
+            json={"jsonrpc": "2.0", "id": "panel-tools", "method": "tools/list", "params": {}},
+        )
+        tools_response.raise_for_status()
+        tools_payload = self._decode_jsonrpc(tools_response)
+        if "error" in tools_payload:
+            raise RuntimeError("MCP 工具发现返回错误")
+        tools = tools_payload.get("result", {}).get("tools", [])
+        if not isinstance(tools, list):
+            raise RuntimeError("MCP 工具列表格式异常")
+        summaries = self._tool_summaries(tools)
+        server_info = payload.get("result", {}).get("serverInfo")
+        return {
+            "status": "ready",
+            "tool_count": len(summaries),
+            "server_info": server_info if isinstance(server_info, dict) else None,
+            "tools": summaries,
+        }

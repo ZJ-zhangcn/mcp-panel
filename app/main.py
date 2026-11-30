@@ -353,61 +353,65 @@ class Store:
     def __init__(self, database_path: Path):
         database_path.parent.mkdir(parents=True, exist_ok=True)
         self.connection = sqlite3.connect(database_path, check_same_thread=False)
-        self.connection.execute(
-            """
-            CREATE TABLE IF NOT EXISTS servers (
-                slug TEXT PRIMARY KEY,
-                name TEXT NOT NULL,
-                runtime TEXT NOT NULL,
-                arguments_json TEXT NOT NULL,
-                environment_json TEXT NOT NULL,
-                stateful INTEGER NOT NULL,
-                access_key TEXT NOT NULL,
-                status TEXT NOT NULL
+        self._lock = threading.RLock()
+        with self._lock:
+            self.connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS servers (
+                    slug TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    runtime TEXT NOT NULL,
+                    arguments_json TEXT NOT NULL,
+                    environment_json TEXT NOT NULL,
+                    stateful INTEGER NOT NULL,
+                    access_key TEXT NOT NULL,
+                    status TEXT NOT NULL
+                )
+                """
             )
-            """
-        )
-        self.connection.execute(
-            """
-            CREATE TABLE IF NOT EXISTS revoked_sessions (
-                subject TEXT NOT NULL,
-                issued_at INTEGER NOT NULL,
-                PRIMARY KEY (subject, issued_at)
+            self.connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS revoked_sessions (
+                    subject TEXT NOT NULL,
+                    issued_at INTEGER NOT NULL,
+                    PRIMARY KEY (subject, issued_at)
+                )
+                """
             )
-            """
-        )
-        columns = {row[1] for row in self.connection.execute("PRAGMA table_info(servers)")}
-        if "access_key" not in columns:
-            self.connection.execute("ALTER TABLE servers ADD COLUMN access_key TEXT")
-        missing_access_keys = self.connection.execute(
-            "SELECT slug FROM servers WHERE access_key IS NULL OR access_key = ''"
-        ).fetchall()
-        for (slug,) in missing_access_keys:
-            self.connection.execute("UPDATE servers SET access_key = ? WHERE slug = ?", (new_mcp_access_key(), slug))
-        self.connection.commit()
+            columns = {row[1] for row in self.connection.execute("PRAGMA table_info(servers)")}
+            if "access_key" not in columns:
+                self.connection.execute("ALTER TABLE servers ADD COLUMN access_key TEXT")
+            missing_access_keys = self.connection.execute(
+                "SELECT slug FROM servers WHERE access_key IS NULL OR access_key = ''"
+            ).fetchall()
+            for (slug,) in missing_access_keys:
+                self.connection.execute("UPDATE servers SET access_key = ? WHERE slug = ?", (new_mcp_access_key(), slug))
+            self.connection.commit()
 
     def insert(self, spec: ServerSpec, status: str) -> None:
-        self.connection.execute(
-            "INSERT INTO servers (slug, name, runtime, arguments_json, environment_json, stateful, access_key, status) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                spec.slug,
-                spec.name,
-                spec.runtime,
-                json.dumps(spec.arguments),
-                json.dumps(spec.environment),
-                int(spec.stateful),
-                spec.access_key,
-                status,
-            ),
-        )
-        self.connection.commit()
+        with self._lock:
+            self.connection.execute(
+                "INSERT INTO servers (slug, name, runtime, arguments_json, environment_json, stateful, access_key, status) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    spec.slug,
+                    spec.name,
+                    spec.runtime,
+                    json.dumps(spec.arguments),
+                    json.dumps(spec.environment),
+                    int(spec.stateful),
+                    spec.access_key,
+                    status,
+                ),
+            )
+            self.connection.commit()
 
     def list(self) -> list[tuple[ServerSpec, str]]:
-        rows = self.connection.execute(
-            "SELECT slug, name, runtime, arguments_json, environment_json, stateful, access_key, status "
-            "FROM servers ORDER BY name COLLATE NOCASE"
-        ).fetchall()
+        with self._lock:
+            rows = self.connection.execute(
+                "SELECT slug, name, runtime, arguments_json, environment_json, stateful, access_key, status "
+                "FROM servers ORDER BY name COLLATE NOCASE"
+            ).fetchall()
         return [
             (
                 ServerSpec(
@@ -425,9 +429,10 @@ class Store:
         ]
 
     def get(self, slug: str) -> ServerSpec | None:
-        row = self.connection.execute(
-            "SELECT slug, name, runtime, arguments_json, environment_json, stateful, access_key FROM servers WHERE slug = ?", (slug,)
-        ).fetchone()
+        with self._lock:
+            row = self.connection.execute(
+                "SELECT slug, name, runtime, arguments_json, environment_json, stateful, access_key FROM servers WHERE slug = ?", (slug,)
+            ).fetchone()
         if row is None:
             return None
         return ServerSpec(
@@ -441,47 +446,51 @@ class Store:
         )
 
     def update(self, spec: ServerSpec, status: str) -> bool:
-        cursor = self.connection.execute(
-            "UPDATE servers SET name = ?, runtime = ?, arguments_json = ?, environment_json = ?, stateful = ?, access_key = ?, status = ? "
-            "WHERE slug = ?",
-            (
-                spec.name,
-                spec.runtime,
-                json.dumps(spec.arguments),
-                json.dumps(spec.environment),
-                int(spec.stateful),
-                spec.access_key,
-                status,
-                spec.slug,
-            ),
-        )
-        self.connection.commit()
-        return cursor.rowcount == 1
+        with self._lock:
+            cursor = self.connection.execute(
+                "UPDATE servers SET name = ?, runtime = ?, arguments_json = ?, environment_json = ?, stateful = ?, access_key = ?, status = ? "
+                "WHERE slug = ?",
+                (
+                    spec.name,
+                    spec.runtime,
+                    json.dumps(spec.arguments),
+                    json.dumps(spec.environment),
+                    int(spec.stateful),
+                    spec.access_key,
+                    status,
+                    spec.slug,
+                ),
+            )
+            self.connection.commit()
+            return cursor.rowcount == 1
 
     def exists(self, slug: str) -> bool:
-        return self.connection.execute("SELECT 1 FROM servers WHERE slug = ?", (slug,)).fetchone() is not None
+        with self._lock:
+            return self.connection.execute("SELECT 1 FROM servers WHERE slug = ?", (slug,)).fetchone() is not None
 
     def delete(self, slug: str) -> bool:
-        cursor = self.connection.execute("DELETE FROM servers WHERE slug = ?", (slug,))
-        self.connection.commit()
-        return cursor.rowcount == 1
+        with self._lock:
+            cursor = self.connection.execute("DELETE FROM servers WHERE slug = ?", (slug,))
+            self.connection.commit()
+            return cursor.rowcount == 1
 
     def revoke_session(self, subject: str, issued_at: int) -> None:
-        self.connection.execute(
-            "INSERT OR IGNORE INTO revoked_sessions (subject, issued_at) VALUES (?, ?)",
-            (subject, issued_at),
-        )
-        self.connection.commit()
+        with self._lock:
+            self.connection.execute(
+                "INSERT OR IGNORE INTO revoked_sessions (subject, issued_at) VALUES (?, ?)",
+                (subject, issued_at),
+            )
+            self.connection.commit()
 
     def is_session_revoked(self, subject: str, issued_at: int) -> bool:
-        return (
-            self.connection.execute(
-                "SELECT 1 FROM revoked_sessions WHERE subject = ? AND issued_at = ?",
-                (subject, issued_at),
-            ).fetchone()
-            is not None
-        )
-
+        with self._lock:
+            return (
+                self.connection.execute(
+                    "SELECT 1 FROM revoked_sessions WHERE subject = ? AND issued_at = ?",
+                    (subject, issued_at),
+                ).fetchone()
+                is not None
+            )
 
 def public_server(spec: ServerSpec, status: str) -> dict[str, Any]:
     return {

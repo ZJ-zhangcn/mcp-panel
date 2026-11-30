@@ -38,24 +38,23 @@ def test_docker_runtime_status_checks_both_transport_containers():
     from app.runtime import DockerRuntime
 
     class Container:
-        def __init__(self, status):
+        def __init__(self, name, status):
+            self.name = name
             self.status = status
-
-        def reload(self):
-            return None
 
     class Containers:
         def __init__(self, statuses):
             self.statuses = statuses
 
-        def get(self, name):
-            if name.endswith("-sse"):
-                status = self.statuses[1]
-            else:
-                status = self.statuses[0]
-            if status == "missing":
-                raise __import__("docker").errors.NotFound("missing")
-            return Container(status)
+        def list(self, all, filters):
+            assert all is True
+            result = []
+            for name, status in zip(
+                ("mcp-managed-svc", "mcp-managed-svc-sse"), self.statuses
+            ):
+                if status != "missing":
+                    result.append(Container(name, status))
+            return result
 
     class Client:
         def __init__(self, statuses):
@@ -304,6 +303,9 @@ def test_docker_runtime_verifies_a_candidate_before_replacing_a_running_service(
             if name in self.by_name:
                 return self.by_name[name]
             raise __import__("docker").errors.NotFound("missing")
+
+        def list(self, all, filters):
+            return list(self.by_name.values())
 
     class Client:
         def __init__(self):
