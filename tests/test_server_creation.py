@@ -275,6 +275,17 @@ def test_delete_failure_keeps_server_record(tmp_path):
     assert len(client.get("/api/servers").json()) == 1
 
 
+def test_store_enables_sqlite_wal(tmp_path):
+    import sqlite3
+
+    from app.main import Store
+
+    database = tmp_path / "wal.sqlite3"
+    Store(database)
+    with sqlite3.connect(database) as connection:
+        assert connection.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+
+
 def test_session_timeout_is_configurable_by_environment(tmp_path, monkeypatch):
     from app.main import mcp_session_timeout_ms
 

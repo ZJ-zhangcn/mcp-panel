@@ -45,6 +45,16 @@ def test_panel_does_not_mount_the_removed_grok_gateway_header_file():
     assert "mcp-grok.upstream.inc" not in source
 
 
+def test_panel_container_has_a_healthcheck():
+    dockerfile = Path("Dockerfile").read_text()
+    compose = Path("compose.yaml").read_text()
+
+    assert "HEALTHCHECK" in dockerfile
+    assert "urllib.request.urlopen" in dockerfile
+    assert "healthcheck:" in compose
+    assert "127.0.0.1:8080" in compose
+
+
 def test_docker_image_installs_from_the_lockfile():
     dockerfile = Path("Dockerfile").read_text()
     dockerignore = Path(".dockerignore").read_text()

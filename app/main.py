@@ -367,6 +367,7 @@ class Store:
         self.connection = sqlite3.connect(database_path, check_same_thread=False)
         self._lock = threading.RLock()
         with self._lock:
+            self.connection.execute("PRAGMA journal_mode=WAL")
             self.connection.execute(
                 """
                 CREATE TABLE IF NOT EXISTS servers (

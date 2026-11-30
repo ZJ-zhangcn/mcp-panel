@@ -69,7 +69,17 @@ docker run --rm -it \
   -cB /auth/mcp.htpasswd admin
 ```
 
-在 [`app/main.py`](app/main.py) 中将 `PUBLIC_ORIGIN` 设为 `https://<YOUR_MCP_DOMAIN>`，并确保它与反代域名完全一致。
+在 [`compose.yaml`](compose.yaml) 的 `environment` 中将 `MCP_PANEL_PUBLIC_ORIGIN` 设为 `https://<YOUR_MCP_DOMAIN>`，并确保它与反代域名完全一致。该变量决定管理页生成的对外 MCP 地址；使用预构建镜像时不需要修改源码。
+
+### 配置项
+
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `MCP_PANEL_PUBLIC_ORIGIN` | `https://mcp.942645.xyz` | 对外 MCP 地址前缀，必须与 Nginx `server_name` 一致；部署到自己的域名时**必须修改** |
+| `MCP_PROXY_TIMEOUT_SECONDS` | `180` | 代理请求超时（秒），SSE 订阅固定 3600 秒 |
+| `MCP_SESSION_TIMEOUT_MS` | `7200000` | 托管服务的 MCP 会话超时（毫秒，默认 2 小时） |
+| `MCP_PANEL_DB` | `/data/mcp-panel.sqlite3` | SQLite 数据库路径 |
+| `MCP_PANEL_SESSION_SECRET_FILE` | `/data/session-secret` | 会话签名密钥文件，首次启动自动生成 |
 
 ### 3. 启动面板
 
@@ -85,9 +95,10 @@ docker compose up -d --remove-orphans panel
 以 [`deploy/`](deploy) 内的站点配置为模板，替换域名、证书路径和本机面板上游地址。配置需要：
 
 - 将 `/admin/` 反代到本机面板；
-- 将带专属密钥的 `/mcp`、`/sse`、`/message` 请求转给对应托管服务；
-- 为无密钥的兼容路径启用 HTTP Basic Auth；
+- 将带专属密钥的 `/mcp`、`/sse`、`/message` 请求转给对应托管服务，Nginx 会把 URL 中的密钥转成 `X-MCP-Access-Key` 请求头；
+- 为无密钥的兼容路径启用 HTTP Basic Auth，**并且必须在通过认证后注入 `X-MCP-Admin-Proxy: true`**（面板仅信任来自本机的这一显式标记；缺失时请求会被拒绝）；
 - 禁用 SSE 缓冲，并把长连接读取超时设为一小时。
+- 带密钥的 URL 会命中日志脱敏规则：access log 只记录 slug 与协议路径，不记录密钥。
 
 加载配置前验证并重载 Nginx：
 
@@ -96,7 +107,23 @@ nginx -t
 nginx -s reload
 ```
 
-若使用容器化 Nginx，请在对应容器内执行同样的命令。迁移到其他域名时，需同步调整 [`app/main.py`](app/main.py) 中的 `PUBLIC_ORIGIN`、Nginx `server_name` 与证书路径。
+若使用容器化 Nginx，请在对应容器内执行同样的命令。迁移到其他域名时，需同步调整 `MCP_PANEL_PUBLIC_ORIGIN`、Nginx `server_name` 与证书路径。
+
+### 升级与回滚
+
+发布流水线为每个构建自动创建并推送语义化版本 tag（`v0.0.1`、`v0.0.2` …），镜像同时带有 `latest`、`sha-<commit>` 和版本号标签。升级前先备份持久化数据：
+
+```bash
+# 停止面板后备份 data/（含 SQLite 与会话密钥）
+docker compose stop panel
+tar czf mcp-panel-backup-$(date +%F).tar.gz data/
+
+# 用固定版本升级，避免 latest 漂移
+# 将 compose.yaml 中的 image 改为 ghcr.io/zj-zhangcn/mcp-panel:v0.0.N 后：
+docker compose up -d --remove-orphans panel
+```
+
+回滚时改回上一个版本 tag 并恢复备份的 `data/`，再启动即可。直接使用 `latest` 时无法精确回滚到某一版本，建议生产环境固定版本号。
 
 ## 创建第一个服务
 
@@ -179,6 +206,7 @@ uv run pytest -q
 - 单实例设计：服务配置存于本地 SQLite，容器编排依赖本机 Docker Socket，管理 API 仅信任来自本机反向代理的请求。不支持多副本或跨主机高可用。
 - 面板通过 `MCP_PANEL_PUBLIC_ORIGIN` 生成对外地址；使用预构建镜像时需在 `compose.yaml` 中覆盖该变量，与 Nginx `server_name` 保持一致。
 - 带密钥的 MCP URL 在 Nginx access log 中以脱敏形式记录（仅保留 slug 与协议路径）。
+- 容器内置健康检查（每 30 秒访问管理页根路径），`docker compose ps` 可查看状态；进程存活不等于上游 MCP 健康，服务实际可用性请用管理页的「验证」按钮检查。
 
 ## 会话与超时
 
