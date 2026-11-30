@@ -13,7 +13,8 @@ import sqlite3
 import subprocess
 import threading
 import time
-from dataclasses import asdict, dataclass
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Protocol
 
@@ -542,7 +543,20 @@ def create_app(
         Path(os.environ.get("MCP_PANEL_HTPASSWD_FILE", "/etc/mcp-panel/mcp.htpasswd"))
     )
     active_session_secret = session_secret or load_session_secret()
-    app = FastAPI(title="MCP Panel", docs_url=None, redoc_url=None)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        try:
+            yield
+        finally:
+            for client in app.state.mcp_clients.values():
+                await client.aclose()
+
+    app = FastAPI(title="MCP Panel", docs_url=None, redoc_url=None, lifespan=lifespan)
+    app.state.mcp_clients = {
+        "sse": httpx.AsyncClient(timeout=httpx.Timeout(SSE_SUBSCRIPTION_TIMEOUT_SECONDS, connect=10.0)),
+        "rpc": httpx.AsyncClient(timeout=httpx.Timeout(mcp_proxy_timeout_seconds(), connect=10.0)),
+    }
     write_lock = threading.Lock()
     if reconcile:
         runtime.reconcile({spec.slug for spec, _ in store.list()})
@@ -676,8 +690,7 @@ def create_app(
 
     async def forward_mcp(slug: str, transport: str, request: Request) -> StreamingResponse:
         forwarded_headers = forwarded_mcp_headers(slug, request.headers)
-        timeout_seconds = SSE_SUBSCRIPTION_TIMEOUT_SECONDS if transport == "sse" else mcp_proxy_timeout_seconds()
-        client = httpx.AsyncClient(timeout=httpx.Timeout(timeout_seconds, connect=10.0))
+        client = app.state.mcp_clients["sse" if transport == "sse" else "rpc"]
         target = runtime.target(slug) if transport == "mcp" else runtime.sse_target(slug)
         try:
             upstream = await client.send(
@@ -691,7 +704,6 @@ def create_app(
                 stream=True,
             )
         except httpx.HTTPError as error:
-            await client.aclose()
             raise HTTPException(status_code=502, detail="托管 MCP 暂时不可用") from error
 
         response_headers = {
@@ -711,7 +723,6 @@ def create_app(
 
         async def close_upstream() -> None:
             await upstream.aclose()
-            await client.aclose()
 
         return StreamingResponse(
             stream_upstream(),

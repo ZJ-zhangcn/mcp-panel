@@ -4,3 +4,5 @@ __pycache__/
 *.py[cod]
 data/
 deploy/mcp.942645.xyz.remote.conf
+.omx/
+.omc/
