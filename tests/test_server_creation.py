@@ -275,6 +275,17 @@ def test_delete_failure_keeps_server_record(tmp_path):
     assert len(client.get("/api/servers").json()) == 1
 
 
+def test_session_timeout_is_configurable_by_environment(tmp_path, monkeypatch):
+    from app.main import mcp_session_timeout_ms
+
+    monkeypatch.setenv("MCP_SESSION_TIMEOUT_MS", "600000")
+    assert mcp_session_timeout_ms() == 600000
+    monkeypatch.setenv("MCP_SESSION_TIMEOUT_MS", "invalid")
+    assert mcp_session_timeout_ms() == 7_200_000
+    monkeypatch.delenv("MCP_SESSION_TIMEOUT_MS")
+    assert mcp_session_timeout_ms() == 7_200_000
+
+
 def test_panel_metadata_and_configured_runtime_are_exposed(tmp_path, monkeypatch):
     monkeypatch.setenv("MCP_PANEL_VERSION", "sha-test123")
     monkeypatch.setenv("MCP_PANEL_REVISION", "test123")
@@ -331,7 +342,7 @@ def test_imported_npx_config_becomes_an_isolated_streamable_http_service(tmp_pat
         "/healthz",
         "--stateful",
         "--sessionTimeout",
-        "120000",
+        "7200000",
     ]
     assert launch.environment == {"GITHUB_PERSONAL_ACCESS_TOKEN": "secret-value"}
     assert sse_launch.command == [
@@ -497,7 +508,7 @@ def test_uvx_config_uses_the_uvx_runtime_image(tmp_path):
     assert launch.image == "supercorp/supergateway:3.4.3-uvx"
     assert launch.command[:2] == ["--stdio", "uvx mcp-server-git --repository /workspace"]
     assert "--stateful" in launch.command
-    assert ["--sessionTimeout", "120000"] == launch.command[-2:]
+    assert ["--sessionTimeout", "7200000"] == launch.command[-2:]
     assert sse_launch.image == "supercorp/supergateway:3.4.3-uvx"
     assert "--outputTransport" in sse_launch.command
     assert "sse" in sse_launch.command
@@ -761,6 +772,22 @@ def test_panel_page_keeps_service_cards_to_name_address_and_actions(tmp_path):
     assert "配置命令 ·" in page.text
     assert "实际服务版本 ·" in page.text
     assert 'id="refresh"' not in page.text
+
+
+def test_panel_checks_session_on_load_and_when_tab_returns(tmp_path):
+    page = browser_client(make_app(tmp_path, FakeRuntime())).get("/")
+
+    assert "checkSession()" in page.text
+    assert "visibilitychange" in page.text
+    assert "api/auth/session" in page.text
+
+
+def test_panel_copy_has_a_fallback_and_delete_is_guarded(tmp_path):
+    page = browser_client(make_app(tmp_path, FakeRuntime())).get("/")
+
+    assert "const copyText = async" in page.text
+    assert "document.execCommand('copy')" in page.text
+    assert "del.disabled = true" in page.text
 
 
 def test_panel_page_shows_an_independent_sse_compatibility_address(tmp_path):

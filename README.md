@@ -180,6 +180,12 @@ uv run pytest -q
 - 面板通过 `MCP_PANEL_PUBLIC_ORIGIN` 生成对外地址；使用预构建镜像时需在 `compose.yaml` 中覆盖该变量，与 Nginx `server_name` 保持一致。
 - 带密钥的 MCP URL 在 Nginx access log 中以脱敏形式记录（仅保留 slug 与协议路径）。
 
+## 会话与超时
+
+- Streamable HTTP 服务默认开启有状态模式，MCP 会话超时为 2 小时（`MCP_SESSION_TIMEOUT_MS`，单位毫秒）。客户端闲置超时后若复用旧的 `Mcp-Session-Id`，会收到 `No valid session ID provided`；此时让客户端重新初始化会话（重连或重启客户端）即可恢复。
+- 代理请求超时由 `MCP_PROXY_TIMEOUT_SECONDS` 控制（默认 180 秒），SSE 订阅固定 3600 秒读超时。
+- 如果业务不需要会话语义，可在创建服务时关闭“有状态”，此时每次请求独立、不返回 session id。
+
 ## 项目结构
 
 ```text

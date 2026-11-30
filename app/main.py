@@ -32,6 +32,7 @@ ENVIRONMENT_KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 MCP_ACCESS_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{32}$")
 MCP_PROXY_HEADERS = {"accept", "content-type", "mcp-session-id", "last-event-id"}
 MCP_PROXY_TIMEOUT_SECONDS = 180.0
+MCP_SESSION_TIMEOUT_MS = 7_200_000  # 2 hours
 SSE_SUBSCRIPTION_TIMEOUT_SECONDS = 3600.0
 
 logger = logging.getLogger("mcp-panel")
@@ -46,6 +47,17 @@ def mcp_proxy_timeout_seconds() -> float:
     except (TypeError, ValueError):
         return MCP_PROXY_TIMEOUT_SECONDS
     return value if value > 0 else MCP_PROXY_TIMEOUT_SECONDS
+
+
+def mcp_session_timeout_ms() -> int:
+    raw_value = os.environ.get("MCP_SESSION_TIMEOUT_MS")
+    if raw_value is None:
+        return MCP_SESSION_TIMEOUT_MS
+    try:
+        value = int(raw_value)
+    except (TypeError, ValueError):
+        return MCP_SESSION_TIMEOUT_MS
+    return value if value > 0 else MCP_SESSION_TIMEOUT_MS
 
 
 @dataclass(frozen=True)
@@ -312,7 +324,7 @@ def build_launch(spec: ServerSpec) -> Launch:
         "/healthz",
     ]
     if spec.stateful:
-        command.extend(["--stateful", "--sessionTimeout", "120000"])
+        command.extend(["--stateful", "--sessionTimeout", str(mcp_session_timeout_ms())])
     return Launch(
         image=UVX_IMAGE if spec.runtime == "uvx" else NPX_IMAGE,
         command=command,
@@ -595,7 +607,7 @@ def create_app(
     def logout(request: Request, response: Response) -> None:
         subject, issued_at = require_admin(request)
         store.revoke_session(subject, issued_at)
-        response.delete_cookie("mcp_panel_session", path="/")
+        response.delete_cookie("mcp_panel_session", path="/", secure=True, samesite="lax")
 
     @app.get("/api/auth/session", status_code=204)
     def session(request: Request) -> None:
