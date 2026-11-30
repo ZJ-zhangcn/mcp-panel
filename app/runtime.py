@@ -89,6 +89,7 @@ class DockerRuntime:
         try:
             self._verify_target(self.target_for_name(candidate_name))
             sse_candidate = self._run(spec, sse_launch, sse_candidate_name, "sse")
+            self._verify_health(self.target_for_name(sse_candidate_name))
         except Exception:
             self._remove_container(candidate)
             self._remove_container(self._existing_container(sse_candidate_name))
@@ -122,12 +123,19 @@ class DockerRuntime:
             self._remove_container(self._existing_container(name))
 
     def status(self, slug: str) -> str:
-        try:
-            container = self._docker().containers.get(self.container_name(slug))
-            container.reload()
-            return "running" if container.status == "running" else container.status
-        except docker.errors.NotFound:
-            return "missing"
+        states = []
+        for name in (self.container_name(slug), self.sse_container_name(slug)):
+            try:
+                container = self._docker().containers.get(name)
+                container.reload()
+                states.append("running" if container.status == "running" else container.status)
+            except docker.errors.NotFound:
+                states.append("missing")
+        if states[0] == states[1]:
+            return states[0]
+        if "running" in states:
+            return "starting"
+        return "missing"
 
     @staticmethod
     def target_for_name(name: str) -> str:
@@ -149,6 +157,35 @@ class DockerRuntime:
         self._run(spec, sse_launch, self.sse_container_name(spec.slug), "sse")
         return "starting"
 
+    def reconcile(self, known_slugs: set[str]) -> None:
+        """Remove managed containers whose service no longer exists in the database.
+
+        Called once at panel startup so a crash between container creation and
+        database insertion cannot leave an orphan behind. Containers belonging
+        to known slugs are left untouched, even if their state looks stale.
+        """
+        containers = self._docker().containers.list(
+            all=True, filters={"label": ["mcp-panel.managed=true"]}
+        )
+        for container in containers:
+            slug = container.labels.get("mcp-panel.slug", "")
+            if slug and slug not in known_slugs:
+                self._remove_container(container)
+
+    def _verify_health(self, base_url: str) -> None:
+        """Poll /healthz until the container reports ready or the deadline passes."""
+        deadline = time.monotonic() + 45
+        last_error: Exception | None = None
+        while time.monotonic() < deadline:
+            try:
+                response = httpx.get(f"{base_url}/healthz", timeout=5)
+                response.raise_for_status()
+                return
+            except (httpx.HTTPError, ValueError) as error:
+                last_error = error
+                time.sleep(2)
+        raise RuntimeError("SSE 服务未在 45 秒内就绪") from last_error
+
     @staticmethod
     def _decode_jsonrpc(response: httpx.Response) -> dict[str, Any]:
         content_type = response.headers.get("content-type", "")
@@ -160,7 +197,10 @@ class DockerRuntime:
         return response.json()
 
     def verify(self, slug: str) -> dict[str, Any]:
-        return self._verify_target(self.target(slug))
+        result = self._verify_target(self.target(slug))
+        self._verify_health(self.sse_target(slug))
+        result["sse_status"] = "ready"
+        return result
 
     @staticmethod
     def _tool_summaries(tools: list[Any]) -> list[dict[str, str]]:

@@ -4,12 +4,14 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import secrets
 import shlex
 import sqlite3
 import subprocess
+import threading
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -21,7 +23,7 @@ from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 import httpx
 
-PUBLIC_ORIGIN = "https://mcp.942645.xyz"
+PUBLIC_ORIGIN = os.environ.get("MCP_PANEL_PUBLIC_ORIGIN", "https://mcp.942645.xyz").rstrip("/")
 NPX_IMAGE = "supercorp/supergateway:3.4.3"
 UVX_IMAGE = "supercorp/supergateway:3.4.3-uvx"
 SLUG_RE = re.compile(r"^[a-z][a-z0-9-]{0,47}$")
@@ -30,6 +32,8 @@ MCP_ACCESS_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{32}$")
 MCP_PROXY_HEADERS = {"accept", "content-type", "mcp-session-id", "last-event-id"}
 MCP_PROXY_TIMEOUT_SECONDS = 180.0
 SSE_SUBSCRIPTION_TIMEOUT_SECONDS = 3600.0
+
+logger = logging.getLogger("mcp-panel")
 
 
 def mcp_proxy_timeout_seconds() -> float:
@@ -72,6 +76,8 @@ class Runtime(Protocol):
 
     def remove(self, slug: str) -> None: ...
 
+    def reconcile(self, known_slugs: set[str]) -> None: ...
+
     def status(self, slug: str) -> str: ...
 
     def verify(self, slug: str) -> dict[str, Any]: ...
@@ -113,8 +119,9 @@ class HtpasswdAuthenticator:
     def verify(self, username: str, password: str) -> bool:
         try:
             result = subprocess.run(
-                ["htpasswd", "-vb", str(self.file_path), username, password],
-                stdin=subprocess.DEVNULL,
+                ["htpasswd", "-vbi", str(self.file_path), username],
+                input=f"{password}\n",
+                text=True,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 timeout=3,
@@ -147,27 +154,36 @@ def load_session_secret() -> str:
     return generated
 
 
-def create_session(username: str, secret: str) -> str:
+def create_session(username: str, secret: str) -> tuple[str, int]:
+    issued_at = int(time.time())
     payload = base64.urlsafe_b64encode(
-        json.dumps({"sub": username, "exp": int(time.time()) + 8 * 60 * 60}, separators=(",", ":")).encode()
+        json.dumps(
+            {"sub": username, "iat": issued_at, "exp": issued_at + 8 * 60 * 60},
+            separators=(",", ":"),
+        ).encode()
     ).decode().rstrip("=")
     signature = hmac.new(secret.encode(), payload.encode(), hashlib.sha256).hexdigest()
-    return f"{payload}.{signature}"
+    return f"{payload}.{signature}", issued_at
 
 
-def validate_session(token: str | None, secret: str) -> bool:
+def session_claims(token: str | None, secret: str) -> tuple[str, int] | None:
     if not token or "." not in token:
-        return False
+        return None
     payload, signature = token.rsplit(".", 1)
     expected = hmac.new(secret.encode(), payload.encode(), hashlib.sha256).hexdigest()
     if not hmac.compare_digest(signature, expected):
-        return False
+        return None
     try:
         decoded = base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))
         session = json.loads(decoded)
-        return isinstance(session.get("sub"), str) and int(session["exp"]) >= int(time.time())
-    except (ValueError, TypeError, json.JSONDecodeError):
-        return False
+        subject = session.get("sub")
+        issued_at = int(session["iat"])
+        expires_at = int(session["exp"])
+        if not isinstance(subject, str) or expires_at < int(time.time()):
+            return None
+        return subject, issued_at
+    except (ValueError, TypeError, KeyError, json.JSONDecodeError):
+        return None
 
 
 def slugify(name: str) -> str:
@@ -350,6 +366,15 @@ class Store:
             )
             """
         )
+        self.connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS revoked_sessions (
+                subject TEXT NOT NULL,
+                issued_at INTEGER NOT NULL,
+                PRIMARY KEY (subject, issued_at)
+            )
+            """
+        )
         columns = {row[1] for row in self.connection.execute("PRAGMA table_info(servers)")}
         if "access_key" not in columns:
             self.connection.execute("ALTER TABLE servers ADD COLUMN access_key TEXT")
@@ -440,6 +465,22 @@ class Store:
         self.connection.commit()
         return cursor.rowcount == 1
 
+    def revoke_session(self, subject: str, issued_at: int) -> None:
+        self.connection.execute(
+            "INSERT OR IGNORE INTO revoked_sessions (subject, issued_at) VALUES (?, ?)",
+            (subject, issued_at),
+        )
+        self.connection.commit()
+
+    def is_session_revoked(self, subject: str, issued_at: int) -> bool:
+        return (
+            self.connection.execute(
+                "SELECT 1 FROM revoked_sessions WHERE subject = ? AND issued_at = ?",
+                (subject, issued_at),
+            ).fetchone()
+            is not None
+        )
+
 
 def public_server(spec: ServerSpec, status: str) -> dict[str, Any]:
     return {
@@ -494,6 +535,7 @@ def create_app(
     runtime: Runtime,
     authenticator: Authenticator | None = None,
     session_secret: str | None = None,
+    reconcile: bool = False,
 ) -> FastAPI:
     store = Store(db_path)
     active_authenticator = authenticator or HtpasswdAuthenticator(
@@ -501,18 +543,24 @@ def create_app(
     )
     active_session_secret = session_secret or load_session_secret()
     app = FastAPI(title="MCP Panel", docs_url=None, redoc_url=None)
+    write_lock = threading.Lock()
+    if reconcile:
+        runtime.reconcile({spec.slug for spec, _ in store.list()})
 
-    def require_admin(request: Request) -> None:
-        if not validate_session(request.cookies.get("mcp_panel_session"), active_session_secret):
+    def require_admin(request: Request) -> tuple[str, int]:
+        claims = session_claims(request.cookies.get("mcp_panel_session"), active_session_secret)
+        if claims is None or store.is_session_revoked(*claims):
             raise HTTPException(status_code=401, detail="请先登录")
+        return claims
 
     @app.post("/api/auth/login", status_code=204)
     def login(payload: LoginRequest, response: Response) -> None:
         if not active_authenticator.verify(payload.username.strip(), payload.password):
             raise HTTPException(status_code=401, detail="用户名或密码错误")
+        session_token, issued_at = create_session(payload.username.strip(), active_session_secret)
         response.set_cookie(
             "mcp_panel_session",
-            create_session(payload.username.strip(), active_session_secret),
+            session_token,
             max_age=8 * 60 * 60,
             httponly=True,
             secure=True,
@@ -522,7 +570,8 @@ def create_app(
 
     @app.post("/api/auth/logout", status_code=204)
     def logout(request: Request, response: Response) -> None:
-        require_admin(request)
+        subject, issued_at = require_admin(request)
+        store.revoke_session(subject, issued_at)
         response.delete_cookie("mcp_panel_session", path="/")
 
     @app.get("/api/auth/session", status_code=204)
@@ -541,17 +590,19 @@ def create_app(
             spec = build_spec(payload)
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
-        if store.exists(spec.slug):
-            raise HTTPException(status_code=409, detail="该名称已存在")
-        try:
-            runtime.ensure_network()
-            status = runtime.start(spec, build_launch(spec), build_sse_launch(spec))
-            store.insert(spec, status)
-        except sqlite3.IntegrityError as error:
-            raise HTTPException(status_code=409, detail="该名称已存在") from error
-        except Exception as error:
-            raise HTTPException(status_code=502, detail="MCP 容器启动失败，请检查包名、参数和环境变量") from error
-        return public_server(spec, status)
+        with write_lock:
+            if store.exists(spec.slug):
+                raise HTTPException(status_code=409, detail="该名称已存在")
+            try:
+                runtime.ensure_network()
+                status = runtime.start(spec, build_launch(spec), build_sse_launch(spec))
+                store.insert(spec, status)
+            except sqlite3.IntegrityError as error:
+                raise HTTPException(status_code=409, detail="该名称已存在") from error
+            except Exception as error:
+                logger.exception("failed to create MCP service slug=%s", spec.slug)
+                raise HTTPException(status_code=502, detail="MCP 容器启动失败，请检查包名、参数和环境变量") from error
+            return public_server(spec, status)
 
     @app.patch("/api/servers/{slug}")
     def update_server(slug: str, payload: UpdateServerRequest, request: Request) -> dict[str, Any]:
@@ -565,14 +616,38 @@ def create_app(
             spec = build_updated_spec(payload, existing)
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
-        try:
-            runtime.ensure_network()
-            status = runtime.replace(spec, build_launch(spec), build_sse_launch(spec))
-        except Exception as error:
-            raise HTTPException(status_code=502, detail="新配置验证失败，原服务保持运行") from error
-        if not store.update(spec, status):
-            raise HTTPException(status_code=404, detail="服务不存在")
-        return public_server(spec, status)
+        with write_lock:
+            try:
+                runtime.ensure_network()
+                status = runtime.replace(spec, build_launch(spec), build_sse_launch(spec))
+            except Exception as error:
+                logger.exception("failed to replace MCP service slug=%s", slug)
+                raise HTTPException(status_code=502, detail="新配置验证失败，原服务保持运行") from error
+            if not store.update(spec, status):
+                raise HTTPException(status_code=404, detail="服务不存在")
+            return public_server(spec, status)
+
+    @app.post("/api/servers/{slug}/rotate-key")
+    def rotate_server_key(slug: str, request: Request) -> dict[str, Any]:
+        require_admin(request)
+        with write_lock:
+            if not SLUG_RE.fullmatch(slug):
+                raise HTTPException(status_code=404, detail="服务不存在")
+            existing = store.get(slug)
+            if existing is None:
+                raise HTTPException(status_code=404, detail="服务不存在")
+            rotated = ServerSpec(
+                name=existing.name,
+                slug=existing.slug,
+                runtime=existing.runtime,
+                arguments=existing.arguments,
+                environment=existing.environment,
+                stateful=existing.stateful,
+                access_key=new_mcp_access_key(),
+            )
+            status = runtime.status(slug)
+            store.update(rotated, status)
+            return public_server(rotated, status)
 
     @app.get("/api/servers")
     def list_servers(request: Request) -> list[dict[str, Any]]:
@@ -587,14 +662,17 @@ def create_app(
         try:
             return runtime.verify(slug)
         except Exception as error:
+            logger.exception("failed to verify MCP service slug=%s", slug)
             raise HTTPException(status_code=502, detail="MCP 握手失败，请检查包名、参数和环境变量") from error
 
     @app.delete("/api/servers/{slug}", status_code=204)
     def delete_server(slug: str, request: Request) -> None:
         require_admin(request)
-        if not SLUG_RE.fullmatch(slug) or not store.delete(slug):
-            raise HTTPException(status_code=404, detail="服务不存在")
-        runtime.remove(slug)
+        with write_lock:
+            if not SLUG_RE.fullmatch(slug) or not store.get(slug):
+                raise HTTPException(status_code=404, detail="服务不存在")
+            runtime.remove(slug)
+            store.delete(slug)
 
     async def forward_mcp(slug: str, transport: str, request: Request) -> StreamingResponse:
         forwarded_headers = forwarded_mcp_headers(slug, request.headers)
@@ -622,12 +700,21 @@ def create_app(
             if name.lower() in {"content-type", "mcp-session-id", "cache-control"}
         }
 
+        async def stream_upstream():
+            try:
+                async for chunk in upstream.aiter_raw():
+                    yield chunk
+            except httpx.HTTPError:
+                # Response headers are already sent; a dropped SSE/stream body
+                # is a normal end-of-stream condition, not an ASGI error.
+                logger.warning("upstream stream ended early slug=%s transport=%s", slug, transport, exc_info=True)
+
         async def close_upstream() -> None:
             await upstream.aclose()
             await client.aclose()
 
         return StreamingResponse(
-            upstream.aiter_raw(),
+            stream_upstream(),
             status_code=upstream.status_code,
             headers=response_headers,
             background=BackgroundTask(close_upstream),
@@ -635,12 +722,17 @@ def create_app(
 
     async def proxy_transport(slug: str, transport: str, request: Request) -> StreamingResponse:
         spec = store.get(slug) if SLUG_RE.fullmatch(slug) else None
-        local_legacy_proxy = (
+        # The administrative Basic-Auth path is the only keyless access route.
+        # It must be explicitly marked by the trusted loopback reverse proxy;
+        # being on loopback alone is not sufficient.
+        admin_proxy = (
             request.client
             and request.client.host in {"127.0.0.1", "::1"}
-            and not request.headers.get("x-mcp-access-key")
+            and request.headers.get("x-mcp-admin-proxy") == "true"
         )
-        if spec is None or not (accepts_mcp_access_key(spec, request.headers.get("x-mcp-access-key")) or local_legacy_proxy):
+        if spec is None or not (
+            accepts_mcp_access_key(spec, request.headers.get("x-mcp-access-key")) or admin_proxy
+        ):
             raise HTTPException(status_code=404, detail="服务不存在")
         return await forward_mcp(slug, transport, request)
 
@@ -667,4 +759,4 @@ def create_production_app() -> FastAPI:
     from app.runtime import DockerRuntime
 
     database_path = Path(os.environ.get("MCP_PANEL_DB", "/data/mcp-panel.sqlite3"))
-    return create_app(db_path=database_path, runtime=DockerRuntime())
+    return create_app(db_path=database_path, runtime=DockerRuntime(), reconcile=True)

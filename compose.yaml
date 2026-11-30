@@ -7,6 +7,7 @@ services:
       - "127.0.0.1:18181:8080"
     environment:
       MCP_PROXY_TIMEOUT_SECONDS: "360"
+      MCP_PANEL_PUBLIC_ORIGIN: "https://mcp.942645.xyz"
     volumes:
       - ./data:/data
       - /root/nginx/conf.d/mcp.htpasswd:/etc/mcp-panel/mcp.htpasswd:ro

@@ -1,6 +1,72 @@
 from app.main import Launch, ServerSpec
 
 
+def test_docker_runtime_reconciles_orphan_containers_on_startup():
+    from app.runtime import DockerRuntime
+
+    class Container:
+        def __init__(self, slug, name):
+            self.labels = {"mcp-panel.managed": "true", "mcp-panel.slug": slug}
+            self.name = name
+            self.removed = False
+
+        def remove(self, force):
+            self.removed = True
+
+    orphan = Container("gone-service", "mcp-managed-gone-service")
+    kept = Container("live-service", "mcp-managed-live-service")
+    unmanaged = Container("other", "unrelated-container")
+    unmanaged.labels = {}
+
+    class Containers:
+        def list(self, all, filters):
+            assert all is True
+            assert filters == {"label": ["mcp-panel.managed=true"]}
+            return [orphan, kept, unmanaged]
+
+    class Client:
+        containers = Containers()
+
+    DockerRuntime(client=Client()).reconcile({"live-service"})
+
+    assert orphan.removed is True
+    assert kept.removed is False
+    assert unmanaged.removed is False
+
+
+def test_docker_runtime_status_checks_both_transport_containers():
+    from app.runtime import DockerRuntime
+
+    class Container:
+        def __init__(self, status):
+            self.status = status
+
+        def reload(self):
+            return None
+
+    class Containers:
+        def __init__(self, statuses):
+            self.statuses = statuses
+
+        def get(self, name):
+            if name.endswith("-sse"):
+                status = self.statuses[1]
+            else:
+                status = self.statuses[0]
+            if status == "missing":
+                raise __import__("docker").errors.NotFound("missing")
+            return Container(status)
+
+    class Client:
+        def __init__(self, statuses):
+            self.containers = Containers(statuses)
+
+    assert DockerRuntime(client=Client(["running", "running"])).status("svc") == "running"
+    assert DockerRuntime(client=Client(["running", "missing"])).status("svc") == "starting"
+    assert DockerRuntime(client=Client(["missing", "running"])).status("svc") == "starting"
+    assert DockerRuntime(client=Client(["missing", "missing"])).status("svc") == "missing"
+
+
 def test_docker_runtime_creates_an_isolated_restartable_mcp_container():
     from app.runtime import DockerRuntime
 
@@ -246,7 +312,9 @@ def test_docker_runtime_verifies_a_candidate_before_replacing_a_running_service(
     client = Client()
     runtime = DockerRuntime(client=client)
     checked = []
+    health_checked = []
     monkeypatch.setattr(runtime, "_verify_target", lambda target: checked.append(target) or {"status": "ready"})
+    monkeypatch.setattr(runtime, "_verify_health", lambda target: health_checked.append(target))
     spec = ServerSpec("GitHub", "github", "npx", ["github-mcp"], {"TOKEN": "new"})
     launch = Launch("supercorp/supergateway:3.4.3", ["--stdio", "npx -y github-mcp"], {"TOKEN": "new"})
     sse_launch = Launch("supercorp/supergateway:3.4.3", ["--stdio", "npx -y github-mcp", "--outputTransport", "sse"], {"TOKEN": "new"})
@@ -257,6 +325,7 @@ def test_docker_runtime_verifies_a_candidate_before_replacing_a_running_service(
     assert client.containers.runs[0][1]["name"].startswith("mcp-managed-github-candidate-")
     assert client.containers.runs[1][1]["name"].startswith("mcp-managed-github-sse-candidate-")
     assert checked == [f"http://{client.containers.runs[0][1]['name']}:8000"]
+    assert health_checked == [f"http://{client.containers.runs[1][1]['name']}:8000"]
     assert client.containers.old.renamed[0].startswith("mcp-managed-github-previous-")
     assert client.containers.old.removed is True
     assert client.containers.old_sse.renamed[0].startswith("mcp-managed-github-sse-previous-")

@@ -1,5 +1,6 @@
 import re
 import sqlite3
+import time
 
 from fastapi.testclient import TestClient
 
@@ -25,6 +26,9 @@ class FakeRuntime:
 
     def remove(self, slug):
         self.removed.append(slug)
+
+    def reconcile(self, known_slugs):
+        return None
 
     def status(self, slug):
         return "running"
@@ -117,6 +121,52 @@ def test_embedded_login_protects_the_panel_api_and_uses_a_session_cookie(tmp_pat
     assert client.get("/api/servers").status_code == 401
 
 
+def test_public_origin_can_be_overridden_by_module_setting(tmp_path, monkeypatch):
+    import app.main as main
+
+    monkeypatch.setattr(main, "PUBLIC_ORIGIN", "https://mcp.example.com")
+    client = authenticated_client(make_app(tmp_path, FakeRuntime()))
+    created = client.post(
+        "/api/servers", json={"name": "GitHub", "command": "npx", "args": ["github-mcp"]}
+    ).json()
+
+    assert created["endpoint"].startswith("https://mcp.example.com/github/")
+
+
+def test_htpasswd_verification_passes_password_on_stdin(monkeypatch, tmp_path):
+    from app.main import HtpasswdAuthenticator
+
+    calls = []
+
+    class Result:
+        returncode = 0
+
+    def fake_run(argv, **kwargs):
+        calls.append((argv, kwargs))
+        return Result()
+
+    monkeypatch.setattr("app.main.subprocess.run", fake_run)
+    assert HtpasswdAuthenticator(tmp_path / "users").verify("operator", "correct-password") is True
+    argv, kwargs = calls[0]
+    assert argv == ["htpasswd", "-vbi", str(tmp_path / "users"), "operator"]
+    assert kwargs["input"] == "correct-password\n"
+
+
+def test_logout_revokes_the_session_token_server_side(tmp_path):
+    client = authenticated_client(make_app(tmp_path, FakeRuntime()))
+    session_cookie = client.cookies.get("mcp_panel_session")
+    assert session_cookie
+    assert client.get("/api/servers").status_code == 200
+
+    assert client.post("/api/auth/logout").status_code == 204
+
+    # Replay the old cookie in a fresh client: clearing the browser cookie is
+    # no longer the only thing keeping a logged-out session out.
+    replay = TestClient(client.app, base_url="https://mcp.942645.xyz")
+    replay.cookies.set("mcp_panel_session", session_cookie)
+    assert replay.get("/api/servers").status_code == 401
+
+
 def test_panel_defaults_new_mcp_services_to_stateful_transport(tmp_path):
     page = browser_client(make_app(tmp_path, FakeRuntime())).get("/")
 
@@ -156,6 +206,68 @@ def test_duplicate_server_name_is_rejected_before_starting_another_runtime(tmp_p
     assert duplicate.status_code == 409
     assert duplicate.json() == {"detail": "该名称已存在"}
     assert len(runtime.launches) == 1
+
+
+def test_concurrent_duplicate_creates_start_only_one_runtime(tmp_path):
+    import asyncio
+
+    import httpx
+
+    class SlowRuntime(FakeRuntime):
+        def start(self, spec, launch, sse_launch):
+            time.sleep(0.05)
+            return super().start(spec, launch, sse_launch)
+
+    runtime = SlowRuntime()
+    app = make_app(tmp_path, runtime)
+
+    async def exercise():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="https://mcp.942645.xyz"
+        ) as client:
+            login = await client.post(
+                "/api/auth/login",
+                json={"username": "operator", "password": "correct-password"},
+            )
+            assert login.status_code == 204
+            responses = await asyncio.gather(
+                *(
+                    client.post(
+                        "/api/servers",
+                        json={"name": "Concurrent", "command": "uvx", "args": ["concurrent-mcp"]},
+                    )
+                    for _ in range(4)
+                )
+            )
+            return [response.status_code for response in responses]
+
+    statuses = asyncio.run(exercise())
+
+    assert sorted(statuses) == [201, 409, 409, 409]
+    assert len(runtime.launches) == 1
+    assert len(authenticated_client(app).get("/api/servers").json()) == 1
+
+
+def test_delete_failure_keeps_server_record(tmp_path):
+    class FailingRemoveRuntime(FakeRuntime):
+        def remove(self, slug):
+            raise RuntimeError("docker daemon unavailable")
+
+    runtime = FailingRemoveRuntime()
+    app = make_app(tmp_path, runtime)
+    client = authenticated_client(app)
+    assert client.post(
+        "/api/servers", json={"name": "Keep me", "command": "uvx", "args": ["keep-mcp"]}
+    ).status_code == 201
+
+    guarded = TestClient(app, base_url="https://mcp.942645.xyz", raise_server_exceptions=False)
+    guarded.post(
+        "/api/auth/login", json={"username": "operator", "password": "correct-password"}
+    )
+    response = guarded.delete("/api/servers/keep-me")
+
+    assert response.status_code == 500
+    assert len(client.get("/api/servers").json()) == 1
 
 
 def test_panel_metadata_and_configured_runtime_are_exposed(tmp_path, monkeypatch):
@@ -236,6 +348,48 @@ def test_imported_npx_config_becomes_an_isolated_streamable_http_service(tmp_pat
         "/healthz",
     ]
     assert sse_launch.environment == {"GITHUB_PERSONAL_ACCESS_TOKEN": "secret-value"}
+
+
+def test_proxy_swallows_upstream_stream_timeout_after_headers_are_sent(tmp_path, monkeypatch):
+    import httpx
+
+    from app import main
+
+    class Upstream:
+        status_code = 200
+        headers = {"content-type": "text/event-stream"}
+
+        async def aiter_raw(self):
+            yield b"event: ping\ndata: {}\n\n"
+            raise httpx.ReadTimeout("idle timeout")
+
+        async def aclose(self):
+            return None
+
+    class AsyncClient:
+        def __init__(self, **kwargs):
+            return None
+
+        def build_request(self, method, url, headers, content, params):
+            return {"method": method, "url": url, "headers": headers, "content": content, "params": params}
+
+        async def send(self, _request, stream):
+            return Upstream()
+
+        async def aclose(self):
+            return None
+
+    monkeypatch.setattr(main.httpx, "AsyncClient", AsyncClient)
+    client = authenticated_client(make_app(tmp_path, FakeRuntime()))
+    client.post(
+        "/api/servers", json={"name": "GitHub", "command": "npx", "args": ["github-mcp"]}
+    )
+    key = client.get("/api/servers").json()[0]["endpoint"].split("/")[4]
+
+    response = client.get("/proxy/github/sse", headers={"X-MCP-Access-Key": key})
+
+    assert response.status_code == 200
+    assert response.content == b"event: ping\ndata: {}\n\n"
 
 
 def test_proxy_forwards_only_the_two_sse_protocol_paths_to_the_sse_container(tmp_path, monkeypatch):
@@ -513,6 +667,48 @@ def test_proxy_requires_the_service_url_key_not_an_authorization_header(tmp_path
     ).status_code == 404
 
 
+def test_loopback_alone_no_longer_grants_keyless_proxy_access(tmp_path):
+    import asyncio
+
+    import httpx
+
+    app = make_app(tmp_path, FakeRuntime())
+    client = authenticated_client(app)
+    assert client.post(
+        "/api/servers", json={"name": "GitHub", "command": "npx", "args": ["github-mcp"]}
+    ).status_code == 201
+
+    async def exercise():
+        # ASGITransport defaults to client=("127.0.0.1", 123); TestClient does not.
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://panel.test"
+        ) as loopback:
+            denied = await loopback.post("/proxy/github/mcp")
+            allowed = await loopback.post(
+                "/proxy/github/mcp", headers={"X-MCP-Admin-Proxy": "true"}
+            )
+            return denied.status_code, allowed.status_code
+
+    # 200 would require a live upstream; 502 means auth passed and forwarding was attempted.
+    denied, allowed = asyncio.run(exercise())
+    assert denied == 404
+    assert allowed != 404
+
+
+def test_rotating_a_server_key_changes_the_public_endpoint(tmp_path):
+    client = authenticated_client(make_app(tmp_path, FakeRuntime()))
+    created = client.post(
+        "/api/servers", json={"name": "GitHub", "command": "npx", "args": ["github-mcp"]}
+    ).json()
+    old_endpoint = created["endpoint"]
+
+    rotated = client.post("/api/servers/github/rotate-key")
+
+    assert rotated.status_code == 200
+    assert rotated.json()["endpoint"] != old_endpoint
+    assert client.get("/api/servers").json()[0]["endpoint"] == rotated.json()["endpoint"]
+
+
 def test_existing_servers_receive_a_stable_url_key_during_database_migration(tmp_path):
     database = tmp_path / "panel.sqlite3"
     connection = sqlite3.connect(database)
@@ -552,7 +748,7 @@ def test_panel_page_keeps_service_cards_to_name_address_and_actions(tmp_path):
     page = browser_client(make_app(tmp_path, FakeRuntime())).get("/")
 
     assert "面板内置 · 受保护服务" not in page.text
-    assert "controls.append(verify, showTools, edit, del)" in page.text
+    assert "controls.append(verify, showTools, edit, rotate, del)" in page.text
     assert 'id="panel-version"' in page.text
     assert "configured_command" in page.text
     assert "configured_package" in page.text
