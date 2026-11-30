@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
   packages: write
 
 concurrency:
@@ -29,8 +29,45 @@ jobs:
       - name: Run tests
         run: uv run pytest -q
 
-  build-and-push:
+  version:
     needs: test
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.next.outputs.version }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Compute next semantic version
+        id: next
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --tags --force
+          last=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1 || true)
+          if [[ -z "$last" ]]; then
+            next="v0.0.1"
+          else
+            IFS=. read -r major minor patch <<< "${last#v}"
+            next="v${major}.${minor}.$((patch + 1))"
+          fi
+          echo "version=${next}" >> "$GITHUB_OUTPUT"
+          echo "Next version: ${next}"
+
+      - name: Create and push tag
+        env:
+          VERSION: ${{ steps.next.outputs.version }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag "$VERSION"
+          git push origin "$VERSION"
+
+  build-and-push:
+    needs: version
     runs-on: ubuntu-latest
     steps:
       - name: Check out source
@@ -54,9 +91,11 @@ jobs:
           tags: |
             ghcr.io/zj-zhangcn/mcp-panel:latest
             ghcr.io/zj-zhangcn/mcp-panel:sha-${{ github.sha }}
+            ghcr.io/zj-zhangcn/mcp-panel:${{ needs.version.outputs.version }}
           build-args: |
-            BUILD_VERSION=sha-${{ github.sha }}
+            BUILD_VERSION=${{ needs.version.outputs.version }}
             BUILD_REVISION=${{ github.sha }}
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ needs.version.outputs.version }}

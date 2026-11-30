@@ -66,3 +66,14 @@ def test_panel_is_deployed_from_its_ghcr_image_and_main_publishes_it():
     assert "sha-" in workflow
     assert "uv run pytest -q" in workflow
     assert "needs: test" in workflow
+
+
+def test_workflow_auto_increments_and_pushes_semantic_version_tags():
+    workflow = Path(".github/workflows/publish-image.yml").read_text()
+
+    assert "v0.0.1" in workflow
+    assert "git tag \"$VERSION\"" in workflow
+    assert "git push origin \"$VERSION\"" in workflow
+    assert "git tag --list 'v[0-9]*.[0-9]*.[0-9]*'" in workflow
+    assert "ghcr.io/zj-zhangcn/mcp-panel:${{ needs.version.outputs.version }}" in workflow
+    assert "BUILD_VERSION=${{ needs.version.outputs.version }}" in workflow
