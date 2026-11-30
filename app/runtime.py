@@ -147,16 +147,6 @@ class DockerRuntime:
     def sse_target(self, slug: str) -> str:
         return self.target_for_name(self.sse_container_name(slug))
 
-    def ensure_sse(self, spec: ServerSpec, sse_launch: Launch) -> str:
-        existing = self._existing_container(self.sse_container_name(spec.slug))
-        if existing is not None:
-            existing.reload()
-            if existing.status == "running":
-                return "running"
-            self._remove_container(existing)
-        self._run(spec, sse_launch, self.sse_container_name(spec.slug), "sse")
-        return "starting"
-
     def reconcile(self, known_slugs: set[str]) -> None:
         """Remove managed containers whose service no longer exists in the database.
 
@@ -169,7 +159,10 @@ class DockerRuntime:
         )
         for container in containers:
             slug = container.labels.get("mcp-panel.slug", "")
-            if slug and slug not in known_slugs:
+            # candidate/previous containers are transient artifacts of an
+            # interrupted edit; a restart is a safe point to drop them.
+            transient = "-candidate-" in container.name or "-previous-" in container.name
+            if transient or (slug and slug not in known_slugs):
                 self._remove_container(container)
 
     def _verify_health(self, base_url: str) -> None:

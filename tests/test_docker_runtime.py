@@ -14,6 +14,8 @@ def test_docker_runtime_reconciles_orphan_containers_on_startup():
             self.removed = True
 
     orphan = Container("gone-service", "mcp-managed-gone-service")
+    candidate = Container("live-service", "mcp-managed-live-service-candidate-a1b2")
+    previous = Container("live-service", "mcp-managed-live-service-previous-c3d4")
     kept = Container("live-service", "mcp-managed-live-service")
     unmanaged = Container("other", "unrelated-container")
     unmanaged.labels = {}
@@ -22,7 +24,7 @@ def test_docker_runtime_reconciles_orphan_containers_on_startup():
         def list(self, all, filters):
             assert all is True
             assert filters == {"label": ["mcp-panel.managed=true"]}
-            return [orphan, kept, unmanaged]
+            return [orphan, candidate, previous, kept, unmanaged]
 
     class Client:
         containers = Containers()
@@ -30,6 +32,8 @@ def test_docker_runtime_reconciles_orphan_containers_on_startup():
     DockerRuntime(client=Client()).reconcile({"live-service"})
 
     assert orphan.removed is True
+    assert candidate.removed is True
+    assert previous.removed is True
     assert kept.removed is False
     assert unmanaged.removed is False
 
