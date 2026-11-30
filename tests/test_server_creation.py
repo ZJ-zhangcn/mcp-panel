@@ -230,11 +230,16 @@ def test_concurrent_duplicate_creates_start_only_one_runtime(tmp_path):
                 json={"username": "operator", "password": "correct-password"},
             )
             assert login.status_code == 204
+            token = client.cookies.get("mcp_panel_session")
+            assert token
+            # Pass the cookie explicitly: httpx's shared cookie jar is not
+            # reliable under concurrent sends on the same AsyncClient.
             responses = await asyncio.gather(
                 *(
                     client.post(
                         "/api/servers",
                         json={"name": "Concurrent", "command": "uvx", "args": ["concurrent-mcp"]},
+                        headers={"Cookie": f"mcp_panel_session={token}"},
                     )
                     for _ in range(4)
                 )
