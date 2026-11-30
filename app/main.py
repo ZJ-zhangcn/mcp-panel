@@ -577,6 +577,8 @@ def create_app(
         "sse": httpx.AsyncClient(timeout=httpx.Timeout(SSE_SUBSCRIPTION_TIMEOUT_SECONDS, connect=10.0)),
         "rpc": httpx.AsyncClient(timeout=httpx.Timeout(mcp_proxy_timeout_seconds(), connect=10.0)),
     }
+    verify_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+    VERIFY_CACHE_TTL = 60.0
     write_lock = threading.Lock()
     if reconcile:
         runtime.reconcile({spec.slug for spec, _ in store.list()})
@@ -659,6 +661,7 @@ def create_app(
                 raise HTTPException(status_code=502, detail="新配置验证失败，原服务保持运行") from error
             if not store.update(spec, status):
                 raise HTTPException(status_code=404, detail="服务不存在")
+            verify_cache.pop(slug, None)
             return public_server(spec, status)
 
     @app.post("/api/servers/{slug}/rotate-key")
@@ -681,6 +684,7 @@ def create_app(
             )
             status = runtime.status(slug)
             store.update(rotated, status)
+            verify_cache.pop(slug, None)
             return public_server(rotated, status)
 
     @app.get("/api/servers")
@@ -693,8 +697,13 @@ def create_app(
         require_admin(request)
         if not SLUG_RE.fullmatch(slug) or not store.exists(slug):
             raise HTTPException(status_code=404, detail="服务不存在")
+        cached = verify_cache.get(slug)
+        if cached and time.monotonic() - cached[0] < VERIFY_CACHE_TTL:
+            return cached[1]
         try:
-            return runtime.verify(slug)
+            result = runtime.verify(slug)
+            verify_cache[slug] = (time.monotonic(), result)
+            return result
         except Exception as error:
             logger.exception("failed to verify MCP service slug=%s", slug)
             raise HTTPException(status_code=502, detail="MCP 握手失败，请检查包名、参数和环境变量") from error
@@ -707,6 +716,7 @@ def create_app(
                 raise HTTPException(status_code=404, detail="服务不存在")
             runtime.remove(slug)
             store.delete(slug)
+            verify_cache.pop(slug, None)
 
     async def forward_mcp(slug: str, transport: str, request: Request) -> StreamingResponse:
         forwarded_headers = forwarded_mcp_headers(slug, request.headers)

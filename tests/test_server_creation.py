@@ -722,6 +722,25 @@ def test_loopback_alone_no_longer_grants_keyless_proxy_access(tmp_path):
     assert allowed != 404
 
 
+def test_repeated_verification_reuses_a_cached_result_until_edit(tmp_path):
+    runtime = FakeRuntime()
+    client = authenticated_client(make_app(tmp_path, runtime))
+    client.post(
+        "/api/servers", json={"name": "GitHub", "command": "npx", "args": ["github-mcp"]}
+    )
+
+    assert client.post("/api/servers/github/verify").status_code == 200
+    assert client.post("/api/servers/github/verify").status_code == 200
+    assert len(runtime.verifications) == 1
+
+    client.patch(
+        "/api/servers/github",
+        json={"name": "GitHub", "command": "npx", "args": ["github-mcp", "--verbose"]},
+    )
+    assert client.post("/api/servers/github/verify").status_code == 200
+    assert len(runtime.verifications) == 2
+
+
 def test_rotating_a_server_key_changes_the_public_endpoint(tmp_path):
     client = authenticated_client(make_app(tmp_path, FakeRuntime()))
     created = client.post(
