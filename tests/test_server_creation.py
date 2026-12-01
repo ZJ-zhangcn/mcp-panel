@@ -1121,14 +1121,58 @@ def test_panel_uses_the_dark_ops_dashboard_layout_on_desktop_and_mobile(tmp_path
 
     assert 'class="brand-mark"' in page.text
     assert "service-status" in page.text
-    assert "backdrop-filter:" in page.text
+    assert "backdrop-filter: blur(30px) saturate(160%);" in page.text
     assert "Streamable HTTP 地址" in page.text
-    assert "repeat(auto-fill, minmax(350px, 1fr))" in page.text
+    assert (
+        "#servers {\n"
+        "      display: grid;\n"
+        "      grid-template-columns: repeat(auto-fill, minmax(350px, 1fr));"
+    ) in page.text
     assert "@media (max-width: 640px)" in page.text
-    assert "grid-template-columns: 1fr;" in page.text
-    assert "min-height: 44px;" in page.text
-    assert "overflow-wrap: anywhere;" in page.text
-    assert ".field-hint code" in page.text
+    assert "#servers {\n        grid-template-columns: 1fr;" in page.text
+    assert (
+        ".mini-btn, .card-controls button, .section-right button {\n"
+        "        min-height: 44px;"
+    ) in page.text
+    assert (
+        ".endpoint code {\n"
+        "        white-space: normal;\n"
+        "        overflow-wrap: anywhere;"
+    ) in page.text
+    assert ".field-hint code {\n      display: inline;" in page.text
+
+
+def test_panel_masks_access_keys_until_the_admin_reveals_them(tmp_path):
+    page = browser_client(make_app(tmp_path, FakeRuntime())).get("/")
+
+    assert "const maskEndpointUrl = (rawUrl, revealed)" in page.text
+    assert "const revealedKeys = new Set();" in page.text
+    assert "parts[1] = '••••';" in page.text
+    # Copying and revealing must still use the real URL, never the masked text.
+    assert "copyBtn.onclick = () => copyText(url, copyLabel);" in page.text
+    assert "toggleKeyBtn.textContent = shown ? '隐藏密钥' : '显示密钥';" in page.text
+
+
+def test_panel_rejects_unsafe_wallpaper_urls(tmp_path):
+    page = browser_client(make_app(tmp_path, FakeRuntime())).get("/")
+
+    assert "const isSafeWallpaper = (value)" in page.text
+    assert "/^data:image\\/[a-z0-9.+-]+;base64,/i.test(value)" in page.text
+    assert "parsed.protocol === 'https:'" in page.text
+    assert "parsed.protocol === 'http:' && location.protocol === 'http:'" in page.text
+    # The URL goes into an inline style, so quotes and backslashes are escaped.
+    assert "const cssUrl = (value)" in page.text
+
+
+def test_panel_restores_unsaved_appearance_changes_when_the_dialog_closes(tmp_path):
+    page = browser_client(make_app(tmp_path, FakeRuntime())).get("/")
+
+    assert "appearanceDialog.addEventListener('close', revertAppearance);" in page.text
+    assert "appearanceSnapshot = { ...appearance };" in page.text
+    assert "appearance = { ...appearanceSnapshot };" in page.text
+    # An unset dim follows the theme instead of being pinned to a magic number.
+    assert "const THEME_DIM = { twilight: 26, aurora: 26, midnight: 26, daylight: 12 };" in page.text
+    assert "?? 44" not in page.text
 
 
 def test_panel_gives_the_verify_button_immediate_loading_feedback(tmp_path):

@@ -1813,8 +1813,12 @@
     const revealedKeys = new Set();
 
     // ---------- Appearance ----------
-    const defaultAppearance = { theme: 'twilight', wallpaper: '', dim: 26, blur: 0 };
+    // dim: null means "follow the theme"; each theme declares its own scrim
+    // strength in CSS, so an unset value must not be forced to one number.
+    const THEME_DIM = { twilight: 26, aurora: 26, midnight: 26, daylight: 12 };
+    const defaultAppearance = { theme: 'twilight', wallpaper: '', dim: null, blur: 0 };
     let appearance = { ...defaultAppearance };
+    let appearanceSnapshot = null;
 
     const loadAppearance = () => {
       try {
@@ -1826,17 +1830,35 @@
 
     const isSafeWallpaper = (value) => {
       if (!value) return false;
-      return /^https?:\/\//i.test(value) || /^data:image\/[a-z0-9.+-]+;base64,/i.test(value);
+      if (/^data:image\/[a-z0-9.+-]+;base64,/i.test(value)) return true;
+      // An https page cannot load an http image (mixed content), and a remote
+      // image tells that host the admin's IP. Plain http is only allowed when
+      // the panel itself runs over http, i.e. local development.
+      try {
+        const parsed = new URL(value);
+        if (parsed.protocol === 'https:') return true;
+        return parsed.protocol === 'http:' && location.protocol === 'http:';
+      } catch (_) {
+        return false;
+      }
+    };
+
+    const cssUrl = (value) => `url("${String(value).replace(/[\\"]/g, (ch) => (ch === '"' ? '%22' : '%5C'))}")`;
+
+    const effectiveDim = () => {
+      if (typeof appearance.dim === 'number') return appearance.dim;
+      return THEME_DIM[appearance.theme] ?? THEME_DIM.twilight;
     };
 
     const applyAppearance = () => {
       document.documentElement.setAttribute('data-theme', appearance.theme || 'twilight');
-      document.documentElement.style.setProperty('--dim-opacity', String((appearance.dim ?? 44) / 100));
+      const dim = effectiveDim();
+      document.documentElement.style.setProperty('--dim-opacity', String(dim / 100));
       document.documentElement.style.setProperty('--backdrop-blur', `${appearance.blur ?? 0}px`);
 
       const art = $('backdrop-art');
       if (isSafeWallpaper(appearance.wallpaper)) {
-        art.style.backgroundImage = `url("${appearance.wallpaper.replace(/"/g, '%22')}")`;
+        art.style.backgroundImage = cssUrl(appearance.wallpaper);
       } else {
         art.style.backgroundImage = '';
       }
@@ -1844,8 +1866,8 @@
       document.querySelectorAll('#theme-presets .preset-card').forEach((card) => {
         card.classList.toggle('active', card.dataset.themeChoice === appearance.theme);
       });
-      $('dim-range').value = String(appearance.dim ?? 44);
-      $('dim-value').textContent = `${appearance.dim ?? 44}%`;
+      $('dim-range').value = String(dim);
+      $('dim-value').textContent = `${dim}%`;
       $('blur-range').value = String(appearance.blur ?? 0);
       $('blur-value').textContent = `${appearance.blur ?? 0}px`;
       if (!String(appearance.wallpaper || '').startsWith('data:')) {
@@ -2038,10 +2060,17 @@
     };
 
     const showLogin = () => {
-      if (dialog.open) dialog.close();
+      if (dialog.open) closeDialog();
       if (toolsDialog.open) closeToolsModal();
       if (confirmDialog.open) closeConfirm(false);
       if (appearanceDialog.open) appearanceDialog.close();
+      // The session is gone; drop cached keys, verification results and the
+      // rendered list so a later login cannot inherit a revealed access key.
+      revealedKeys.clear();
+      verifyResults.clear();
+      allItems = [];
+      editing = null;
+      setNotice();
       appShell.hidden = true;
       appShell.setAttribute('aria-hidden', 'true');
       loginShell.hidden = false;
@@ -2161,7 +2190,7 @@
       const updateUrlDisplay = () => {
         const revealed = revealedKeys.has(item.slug);
         code.textContent = maskEndpointUrl(url, revealed);
-        code.title = revealed ? url : '密钥已脱敏显示，点击右侧眼睛图标可查看明文';
+        code.title = revealed ? url : '密钥已脱敏显示，点击上方“显示密钥”可查看明文';
       };
       updateUrlDisplay();
 
@@ -2663,6 +2692,15 @@
       setFormNotice();
     };
 
+    // Esc closes a dialog without going through closeDialog(), so reset the
+    // same state here to avoid a stale editing target or leftover notice.
+    dialog.addEventListener('close', () => {
+      if (!dialog.open) {
+        editing = null;
+        setFormNotice();
+      }
+    });
+
     $('login-form').onsubmit = async (event) => {
       event.preventDefault();
       const submit = $('login-submit');
@@ -2804,10 +2842,24 @@
     };
 
     $('open-appearance').onclick = () => {
+      // The dialog previews edits live; closing without saving restores this.
+      appearanceSnapshot = { ...appearance };
       applyAppearance();
       appearanceDialog.showModal();
     };
-    $('appearance-close').onclick = () => appearanceDialog.close();
+
+    const revertAppearance = () => {
+      if (!appearanceSnapshot) return;
+      appearance = { ...appearanceSnapshot };
+      appearanceSnapshot = null;
+      $('wallpaper-file').value = '';
+      applyAppearance();
+    };
+
+    $('appearance-close').onclick = () => {
+      appearanceDialog.close();
+    };
+    appearanceDialog.addEventListener('close', revertAppearance);
 
     document.querySelectorAll('#theme-presets .preset-card').forEach((card) => {
       card.onclick = () => {
@@ -2842,8 +2894,8 @@
     $('save-appearance').onclick = () => {
       const urlVal = $('wallpaper-url').value.trim();
       if (urlVal) {
-        if (!/^https?:\/\//i.test(urlVal)) {
-          setNotice('壁纸链接需以 http:// 或 https:// 开头。', true);
+        if (!isSafeWallpaper(urlVal)) {
+          setNotice('壁纸链接需为 https:// 地址（本机开发时可用 http://）。', true);
           return;
         }
         appearance.wallpaper = urlVal;
@@ -2851,6 +2903,7 @@
         appearance.wallpaper = '';
       }
       saveAppearance();
+      appearanceSnapshot = null;
       appearanceDialog.close();
       setNotice('外观设置已保存。');
     };
@@ -2859,6 +2912,7 @@
       appearance = { ...defaultAppearance };
       $('wallpaper-file').value = '';
       saveAppearance();
+      appearanceSnapshot = null;
       setNotice('已恢复默认外观设置。');
     };
 
