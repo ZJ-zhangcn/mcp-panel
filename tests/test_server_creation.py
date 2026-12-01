@@ -74,6 +74,164 @@ def make_app(tmp_path, runtime):
     )
 
 
+def test_repeated_login_failures_are_rate_limited_per_client(tmp_path):
+    from app.main import LOGIN_MAX_ATTEMPTS
+
+    app = make_app(tmp_path, FakeRuntime())
+    client = browser_client(app)
+    headers = {"X-Real-IP": "203.0.113.7"}
+
+    for _ in range(LOGIN_MAX_ATTEMPTS):
+        response = client.post(
+            "/api/auth/login",
+            json={"username": "operator", "password": "wrong"},
+            headers=headers,
+        )
+        assert response.status_code == 401
+
+    blocked = client.post(
+        "/api/auth/login",
+        json={"username": "operator", "password": "correct-password"},
+        headers=headers,
+    )
+    assert blocked.status_code == 429
+    assert int(blocked.headers["retry-after"]) >= 1
+
+    # A different client is unaffected.
+    other = client.post(
+        "/api/auth/login",
+        json={"username": "operator", "password": "correct-password"},
+        headers={"X-Real-IP": "198.51.100.9"},
+    )
+    assert other.status_code == 204
+
+
+def test_successful_login_clears_the_failure_budget(tmp_path):
+    from app.main import LOGIN_MAX_ATTEMPTS
+
+    app = make_app(tmp_path, FakeRuntime())
+    client = browser_client(app)
+    headers = {"X-Real-IP": "203.0.113.8"}
+
+    for _ in range(LOGIN_MAX_ATTEMPTS - 1):
+        assert client.post(
+            "/api/auth/login",
+            json={"username": "operator", "password": "wrong"},
+            headers=headers,
+        ).status_code == 401
+
+    assert client.post(
+        "/api/auth/login",
+        json={"username": "operator", "password": "correct-password"},
+        headers=headers,
+    ).status_code == 204
+
+    for _ in range(LOGIN_MAX_ATTEMPTS - 1):
+        assert client.post(
+            "/api/auth/login",
+            json={"username": "operator", "password": "wrong"},
+            headers=headers,
+        ).status_code == 401
+
+
+def test_login_throttle_expires_after_the_window():
+    from app.main import LoginThrottle
+
+    throttle = LoginThrottle(max_attempts=2, window_seconds=60, lockout_seconds=120)
+    assert throttle.reserve("client", now=0.0) is True
+    assert throttle.reserve("client", now=1.0) is True
+    assert throttle.reserve("client", now=2.0) is False
+    assert throttle.retry_after("client", now=2.0) == 119.0
+
+    # Once the lockout expires the stale attempts are pruned as well.
+    assert throttle.reserve("client", now=130.0) is True
+    assert throttle.retry_after("client", now=130.0) == 0.0
+    assert throttle.reserve("client", now=131.0) is True
+    assert throttle.reserve("client", now=131.5) is False
+
+
+def test_login_throttle_does_not_grow_without_bound():
+    from app.main import LoginThrottle
+
+    throttle = LoginThrottle(
+        max_attempts=1, window_seconds=10, lockout_seconds=10, max_tracked_clients=3
+    )
+    for index in range(20):
+        throttle.reserve(f"client-{index}", now=100.0)
+
+    assert throttle.tracked_keys <= 3
+    # New keys are refused once the table is saturated by live lockouts, rather
+    # than evicting one of them (which would clear that client's lockout).
+    assert throttle.reserve("client-late", now=101.0) is False
+    assert throttle.tracked_keys <= 3
+
+
+def test_login_throttle_reserve_is_atomic_under_concurrency():
+    import threading
+
+    from app.main import LoginThrottle
+
+    throttle = LoginThrottle(max_attempts=5, window_seconds=300, lockout_seconds=900)
+    admitted = []
+    barrier = threading.Barrier(40)
+
+    def attempt():
+        barrier.wait()
+        if throttle.reserve("burst"):
+            admitted.append(1)
+
+    threads = [threading.Thread(target=attempt) for _ in range(40)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert len(admitted) == 5
+
+
+def test_successful_login_clears_the_failure_budget(tmp_path):
+    from app.main import LOGIN_MAX_ATTEMPTS
+
+    app = make_app(tmp_path, FakeRuntime())
+    client = browser_client(app)
+    headers = {"X-Real-IP": "203.0.113.12"}
+
+    for _ in range(LOGIN_MAX_ATTEMPTS * 3):
+        assert client.post(
+            "/api/auth/login",
+            json={"username": "operator", "password": "correct-password"},
+            headers=headers,
+        ).status_code == 204
+
+    assert client.get("/api/servers").status_code == 200
+
+
+def test_throttle_key_ignores_spoofed_headers_from_non_loopback_peers(tmp_path):
+    from app.main import create_app
+
+    app = create_app(
+        db_path=tmp_path / "panel.sqlite3",
+        runtime=FakeRuntime(),
+        authenticator=FakeAuthenticator(),
+        session_secret="test-session-secret",
+    )
+    # A direct client (not the reverse proxy) that rotates X-Real-IP must land
+    # in one bucket, so rotating the header cannot buy a fresh budget.
+    direct = TestClient(app, base_url="https://mcp.942645.xyz", client=("203.0.113.50", 40000))
+    for index in range(6):
+        direct.post(
+            "/api/auth/login",
+            json={"username": "operator", "password": "wrong"},
+            headers={"X-Real-IP": f"198.51.100.{index}"},
+        )
+    blocked = direct.post(
+        "/api/auth/login",
+        json={"username": "operator", "password": "correct-password"},
+        headers={"X-Real-IP": "198.51.100.99"},
+    )
+    assert blocked.status_code == 429
+
+
 def test_mcp_proxy_timeout_reads_a_positive_environment_override(monkeypatch):
     from app.main import mcp_proxy_timeout_seconds
 
@@ -88,7 +246,9 @@ def test_mcp_proxy_timeout_reads_a_positive_environment_override(monkeypatch):
 
 
 def browser_client(app):
-    return TestClient(app, base_url="https://mcp.942645.xyz")
+    # Loopback peer mirrors the real deployment: Nginx on the host connects to
+    # the panel's loopback-bound port and overwrites X-Real-IP.
+    return TestClient(app, base_url="https://mcp.942645.xyz", client=("127.0.0.1", 50000))
 
 
 def authenticated_client(app):

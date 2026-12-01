@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import ipaddress
 import json
 import logging
 import os
@@ -39,6 +40,18 @@ REVOKED_SESSIONS_SCHEMA = (
     "subject TEXT NOT NULL, issued_at INTEGER NOT NULL, jti TEXT NOT NULL, "
     "PRIMARY KEY (subject, issued_at, jti)"
 )
+# Login throttling protects the htpasswd check from online guessing.  Only
+# failed attempts are counted: counting successes would lock the owner out
+# after a few normal logins.  Nginx overwrites X-Real-IP with the real socket
+# address (and the panel port is loopback-bound), so the client key cannot be
+# forged by the browser.  A global lockout is deliberately avoided: an
+# unauthenticated attacker could otherwise keep the owner locked out.
+LOGIN_MAX_ATTEMPTS = 5
+LOGIN_WINDOW_SECONDS = 300
+LOGIN_LOCKOUT_SECONDS = 900
+# Bound the per-client table so a distributed source cannot grow it without
+# limit; Nginx overwrites X-Real-IP, so keys cannot be forged cheaply.
+LOGIN_MAX_TRACKED_CLIENTS = 4096
 
 logger = logging.getLogger("mcp-panel")
 
@@ -371,6 +384,90 @@ def build_sse_launch(spec: ServerSpec) -> Launch:
     )
 
 
+class LoginThrottle:
+    """Failure-count limiter for login, keyed by client identifier.
+
+    ``reserve`` spends one attempt and decides admission in the same critical
+    section, so a concurrent burst cannot all pass before any failure lands.
+    """
+
+    def __init__(
+        self,
+        max_attempts: int = LOGIN_MAX_ATTEMPTS,
+        window_seconds: float = LOGIN_WINDOW_SECONDS,
+        lockout_seconds: float = LOGIN_LOCKOUT_SECONDS,
+        max_tracked_clients: int = LOGIN_MAX_TRACKED_CLIENTS,
+    ):
+        self.max_attempts = max_attempts
+        self.window_seconds = window_seconds
+        self.lockout_seconds = lockout_seconds
+        self.max_tracked_clients = max_tracked_clients
+        self._lock = threading.Lock()
+        self._attempts: dict[str, list[float]] = {}
+        self._blocked_until: dict[str, float] = {}
+
+    def retry_after(self, key: str, now: float | None = None) -> float:
+        now = time.monotonic() if now is None else now
+        with self._lock:
+            return max(0.0, self._blocked_until.get(key, 0.0) - now)
+
+    def reserve(self, key: str, now: float | None = None) -> bool:
+        """Atomically spend one attempt; False means the caller must refuse.
+
+        Counting before the password check closes the race where a concurrent
+        burst all passes a read-only check before any failure is recorded.
+        """
+        now = time.monotonic() if now is None else now
+        with self._lock:
+            return self._record_attempt(key, now)
+
+    def record_success(self, key: str) -> None:
+        with self._lock:
+            self._attempts.pop(key, None)
+            # Holding the password clears the lockout too; otherwise a few
+            # typos followed by a correct login would still shut the owner out.
+            self._blocked_until.pop(key, None)
+
+    @property
+    def tracked_keys(self) -> int:
+        """Number of keys currently held; used to assert bounded memory."""
+        with self._lock:
+            return len(self._attempts) + len(self._blocked_until)
+
+    def _record_attempt(self, key: str, now: float) -> bool:
+        self._prune(now)
+        if self._blocked_until.get(key, 0.0) > now:
+            return False
+        if not self._make_room(key):
+            # Saturated by live lockouts: refuse the new key rather than evict
+            # one, since eviction is exactly how an attacker could clear a
+            # lockout by flooding the table with fresh keys.
+            return False
+        attempts = [
+            value for value in self._attempts.get(key, []) if now - value < self.window_seconds
+        ]
+        attempts.append(now)
+        self._attempts[key] = attempts
+        if len(attempts) >= self.max_attempts:
+            # A locked key occupies one entry, not two: keep the attempt list
+            # out of the table so the memory bound stays exact.
+            self._attempts.pop(key, None)
+            self._blocked_until[key] = now + self.lockout_seconds
+        return True
+
+    def _make_room(self, key: str) -> bool:
+        if key in self._attempts or key in self._blocked_until:
+            return True
+        return len(self._attempts) + len(self._blocked_until) < self.max_tracked_clients
+
+    def _prune(self, now: float) -> None:
+        for key in [key for key, until in self._blocked_until.items() if until <= now]:
+            del self._blocked_until[key]
+        for key, attempts in list(self._attempts.items()):
+            if not attempts or now - attempts[-1] >= self.window_seconds:
+                del self._attempts[key]
+
+
 class Store:
     def __init__(self, database_path: Path):
         database_path.parent.mkdir(parents=True, exist_ok=True)
@@ -581,6 +678,19 @@ def panel_metadata() -> dict[str, str]:
     return {"name": "mcp-panel", "version": version, "revision": revision}
 
 
+def is_trusted_proxy_address(host: str) -> bool:
+    """True when the TCP peer can only be the local reverse proxy.
+
+    The published port is bound to 127.0.0.1, so only the host's Nginx can
+    reach it.  Use the peer address, never a forwarded header, to decide.
+    """
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return address.is_loopback
+
+
 def forwarded_mcp_headers(_slug: str, request_headers: Mapping[str, str]) -> dict[str, str]:
     return {name: value for name, value in request_headers.items() if name.lower() in MCP_PROXY_HEADERS}
 
@@ -615,8 +725,36 @@ def create_app(
     verify_cache: dict[str, tuple[float, dict[str, Any]]] = {}
     VERIFY_CACHE_TTL = 60.0
     write_lock = threading.Lock()
+    login_throttle = LoginThrottle()
     if reconcile:
         runtime.reconcile({spec.slug for spec, _ in store.list()})
+
+    def login_throttle_key(request: Request) -> str:
+        # Only a private/loopback peer can be the reverse proxy: the published
+        # port is bound to 127.0.0.1.  Trusting X-Real-IP from anyone else
+        # would let a direct client pick its own throttle bucket.
+        peer = request.client.host if request.client else "unknown"
+        if is_trusted_proxy_address(peer):
+            real_ip = request.headers.get("x-real-ip", "").strip()
+            if real_ip:
+                return real_ip
+        return peer
+
+    def check_login_throttle(request: Request) -> str:
+        key = login_throttle_key(request)
+        if not login_throttle.reserve(key):
+            remaining = login_throttle.retry_after(key)
+            raise HTTPException(
+                status_code=429,
+                detail="登录尝试过多，请稍后再试",
+                headers={"Retry-After": str(max(1, int(remaining) + 1))},
+            )
+        return key
+
+    def register_login_failure(username: str, key: str) -> None:
+        # The attempt was already reserved when the request was admitted, so
+        # only the audit line remains here.
+        logger.warning("login failed: username=%r client=%s", username, key)
 
     def require_admin(request: Request) -> tuple[str, int, str]:
         claims = session_claims(request.cookies.get("mcp_panel_session"), active_session_secret)
@@ -625,9 +763,15 @@ def create_app(
         return claims
 
     @app.post("/api/auth/login", status_code=204)
-    def login(payload: LoginRequest, response: Response) -> None:
+    def login(payload: LoginRequest, request: Request, response: Response) -> None:
+        throttle_key = check_login_throttle(request)
         if not active_authenticator.verify(payload.username.strip(), payload.password):
+            register_login_failure(payload.username.strip(), throttle_key)
             raise HTTPException(status_code=401, detail="用户名或密码错误")
+        # Failures alone consume the budget.  reserve() counted this attempt,
+        # so undo it on success; otherwise a few normal logins would trip the
+        # lockout.  record_success also lifts any prior failures and lockout.
+        login_throttle.record_success(throttle_key)
         session_token, _, _ = create_session(payload.username.strip(), active_session_secret)
         response.set_cookie(
             "mcp_panel_session",
