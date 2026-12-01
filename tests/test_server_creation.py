@@ -224,9 +224,10 @@ def test_legacy_revocation_rows_survive_the_jti_migration(tmp_path):
         "CREATE TABLE revoked_sessions ("
         "subject TEXT NOT NULL, issued_at INTEGER NOT NULL, PRIMARY KEY (subject, issued_at))"
     )
-    revoked_at = int(time.time()) - 60
+    now = int(time.time())
+    revoked_at = now - 60
     connection.execute("INSERT INTO revoked_sessions VALUES ('operator', ?)", (revoked_at,))
-    connection.execute("INSERT INTO revoked_sessions VALUES ('operator', ?)", (int(time.time()) - 10,))
+    connection.execute("INSERT INTO revoked_sessions VALUES ('operator', ?)", (now - 10,))
     connection.commit()
     connection.close()
 
@@ -238,7 +239,9 @@ def test_legacy_revocation_rows_survive_the_jti_migration(tmp_path):
     assert "jti" in columns
 
     revoked_token = legacy_session_token("operator", revoked_at, "test-session-secret")
-    valid_token = legacy_session_token("operator", int(time.time()) - 10, "test-session-secret")
+    # Must not share issued_at with any revoked row, or the legacy jti=""
+    # lookup would (correctly) treat it as revoked too.
+    valid_token = legacy_session_token("operator", now - 5, "test-session-secret")
     revoked_client = TestClient(app, base_url="https://mcp.942645.xyz")
     revoked_client.cookies.set("mcp_panel_session", revoked_token)
     valid_client = TestClient(app, base_url="https://mcp.942645.xyz")
