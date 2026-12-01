@@ -57,11 +57,16 @@ class DockerRuntime:
         try:
             created.append(self._run(spec, launch, self.container_name(spec.slug), "streamable-http"))
             created.append(self._run(spec, sse_launch, self.sse_container_name(spec.slug), "sse"))
+            self._verify_startup(self.target(spec.slug), self.sse_target(spec.slug))
         except Exception:
             # Only remove containers created by this attempt.  A name conflict
             # must never delete an already-running service with the same slug.
+            # Cleanup failures must not hide the startup failure or stop cleanup.
             for container in created:
-                self._remove_container(container)
+                try:
+                    self._remove_container(container)
+                except Exception:
+                    pass
             raise
         return "starting"
 
@@ -165,19 +170,37 @@ class DockerRuntime:
             if transient or (slug and slug not in known_slugs):
                 self._remove_container(container)
 
-    def _verify_health(self, base_url: str) -> None:
-        """Poll /healthz until the container reports ready or the deadline passes."""
+    def _verify_startup(self, http_target: str, sse_target: str) -> None:
+        """Verify both transports against one hard 45-second deadline."""
         deadline = time.monotonic() + 45
+        self._verify_target(http_target, deadline=deadline)
+        self._verify_health(sse_target, deadline=deadline)
+
+    @staticmethod
+    def _remaining_timeout(deadline: float) -> float:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError("服务验证超过 45 秒时限")
+        return remaining
+
+    def _verify_health(self, base_url: str, *, deadline: float | None = None) -> None:
+        """Poll /healthz until ready, bounded by the shared verification deadline."""
+        deadline = deadline if deadline is not None else time.monotonic() + 45
         last_error: Exception | None = None
         with httpx.Client(timeout=5) as client:
             while time.monotonic() < deadline:
                 try:
-                    response = client.get(f"{base_url}/healthz")
+                    response = client.get(
+                        f"{base_url}/healthz",
+                        timeout=min(5, self._remaining_timeout(deadline)),
+                    )
                     response.raise_for_status()
                     return
                 except (httpx.HTTPError, ValueError) as error:
                     last_error = error
-                    time.sleep(2)
+                    remaining = deadline - time.monotonic()
+                    if remaining > 0:
+                        time.sleep(min(2, remaining))
         raise RuntimeError("SSE 服务未在 45 秒内就绪") from last_error
 
     @staticmethod
@@ -211,27 +234,52 @@ class DockerRuntime:
             )
         return summaries
 
-    def _verify_target(self, base_url: str) -> dict[str, Any]:
-        deadline = time.monotonic() + 45
+    def _verify_target(self, base_url: str, *, deadline: float | None = None) -> dict[str, Any]:
+        deadline = deadline if deadline is not None else time.monotonic() + 45
         last_error: Exception | None = None
-        with httpx.Client(timeout=15) as client:
-            while time.monotonic() < deadline:
-                try:
-                    return self._handshake(base_url, client)
-                except (httpx.HTTPError, ValueError, RuntimeError) as error:
-                    last_error = error
-                    time.sleep(2)
+        while time.monotonic() < deadline:
+            try:
+                with httpx.Client(timeout=self._remaining_timeout(deadline)) as client:
+                    return self._handshake(base_url, client, deadline=deadline)
+            except (httpx.HTTPError, ValueError, RuntimeError) as error:
+                last_error = error
+                remaining = deadline - time.monotonic()
+                if remaining > 0:
+                    time.sleep(min(2, remaining))
         raise RuntimeError("服务未在 45 秒内完成 MCP 初始化") from last_error
 
-    def _handshake(self, base_url: str, client: httpx.Client | None = None) -> dict[str, Any]:
+    def _handshake(
+        self,
+        base_url: str,
+        client: httpx.Client | None = None,
+        *,
+        deadline: float | None = None,
+    ) -> dict[str, Any]:
         if client is None:
-            with httpx.Client(timeout=15) as owned_client:
-                return self._handshake(base_url, owned_client)
-        return self._handshake_with_client(base_url, client)
+            deadline = deadline if deadline is not None else time.monotonic() + 45
+            with httpx.Client(timeout=self._remaining_timeout(deadline)) as owned_client:
+                return self._handshake_with_client(base_url, owned_client, deadline=deadline)
+        deadline = deadline if deadline is not None else time.monotonic() + 45
+        return self._handshake_with_client(base_url, client, deadline=deadline)
 
-    def _handshake_with_client(self, base_url: str, client: httpx.Client) -> dict[str, Any]:
+    def _handshake_with_client(
+        self,
+        base_url: str,
+        client: httpx.Client,
+        *,
+        deadline: float | None = None,
+    ) -> dict[str, Any]:
+        deadline = deadline if deadline is not None else time.monotonic() + 45
+        def post(url: str, *, headers: dict[str, str], json: dict[str, Any]) -> httpx.Response:
+            return client.post(
+                url,
+                headers=headers,
+                json=json,
+                timeout=self._remaining_timeout(deadline),
+            )
+
         request_headers = {"Accept": "application/json, text/event-stream"}
-        initialized = client.post(
+        initialized = post(
             f"{base_url}/mcp",
             headers=request_headers,
             json={
@@ -251,13 +299,13 @@ class DockerRuntime:
             raise RuntimeError("MCP 初始化返回错误")
         session_id = initialized.headers.get("mcp-session-id")
         session_headers = {**request_headers, **({"Mcp-Session-Id": session_id} if session_id else {})}
-        notification = client.post(
+        notification = post(
             f"{base_url}/mcp",
             headers=session_headers,
             json={"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}},
         )
         notification.raise_for_status()
-        tools_response = client.post(
+        tools_response = post(
             f"{base_url}/mcp",
             headers=session_headers,
             json={"jsonrpc": "2.0", "id": "panel-tools", "method": "tools/list", "params": {}},

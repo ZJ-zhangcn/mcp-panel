@@ -70,7 +70,7 @@ def test_docker_runtime_status_checks_both_transport_containers():
     assert DockerRuntime(client=Client(["missing", "missing"])).status("svc") == "missing"
 
 
-def test_docker_runtime_creates_an_isolated_restartable_mcp_container():
+def test_docker_runtime_creates_an_isolated_restartable_mcp_container(monkeypatch):
     from app.runtime import DockerRuntime
 
     class Networks:
@@ -116,9 +116,25 @@ def test_docker_runtime_creates_an_isolated_restartable_mcp_container():
     )
 
     runtime.ensure_network()
+    checked = []
+    monkeypatch.setattr(
+        runtime,
+        "_verify_target",
+        lambda target, **kwargs: checked.append(("http", target, kwargs["deadline"])),
+    )
+    monkeypatch.setattr(
+        runtime,
+        "_verify_health",
+        lambda target, **kwargs: checked.append(("sse", target, kwargs["deadline"])),
+    )
     status = runtime.start(spec, launch, sse_launch)
 
     assert status == "starting"
+    assert [item[:2] for item in checked] == [
+        ("http", "http://mcp-managed-github:8000"),
+        ("sse", "http://mcp-managed-github-sse:8000"),
+    ]
+    assert checked[0][2] == checked[1][2]
     assert client.networks.created == [("mcp-managed", "bridge")]
     image, options = client.containers.runs[0]
     assert image == launch.image
@@ -247,7 +263,7 @@ def test_docker_runtime_returns_mcp_server_info_from_handshake(monkeypatch):
         def __exit__(self, *_args):
             return None
 
-        def post(self, _url, *, headers, json):
+        def post(self, _url, *, headers, json, timeout=None):
             if json.get("method") == "initialize":
                 return Response(
                     {"result": {"serverInfo": {"name": "grok-search", "version": "0.2.9"}}},
@@ -319,8 +335,8 @@ def test_docker_runtime_verifies_a_candidate_before_replacing_a_running_service(
     runtime = DockerRuntime(client=client)
     checked = []
     health_checked = []
-    monkeypatch.setattr(runtime, "_verify_target", lambda target: checked.append(target) or {"status": "ready"})
-    monkeypatch.setattr(runtime, "_verify_health", lambda target: health_checked.append(target))
+    monkeypatch.setattr(runtime, "_verify_target", lambda target, **kwargs: checked.append(target))
+    monkeypatch.setattr(runtime, "_verify_health", lambda target, **kwargs: health_checked.append(target))
     spec = ServerSpec("GitHub", "github", "npx", ["github-mcp"], {"TOKEN": "new"})
     launch = Launch("supercorp/supergateway:3.4.3", ["--stdio", "npx -y github-mcp"], {"TOKEN": "new"})
     sse_launch = Launch("supercorp/supergateway:3.4.3", ["--stdio", "npx -y github-mcp", "--outputTransport", "sse"], {"TOKEN": "new"})
@@ -338,3 +354,224 @@ def test_docker_runtime_verifies_a_candidate_before_replacing_a_running_service(
     assert client.containers.old_sse.removed is True
     assert client.containers.by_name["mcp-managed-github"].name == "mcp-managed-github"
     assert client.containers.by_name["mcp-managed-github-sse"].name == "mcp-managed-github-sse"
+
+
+def test_docker_runtime_start_verifies_both_transports_and_removes_only_created_containers(monkeypatch):
+    from app.runtime import DockerRuntime
+
+    class Container:
+        def __init__(self, name):
+            self.name = name
+            self.removed = False
+
+        def remove(self, force):
+            assert force is True
+            self.removed = True
+
+    existing = Container("mcp-managed-github-sse")
+    created = []
+
+    class Containers:
+        def run(self, _image, **kwargs):
+            if kwargs["name"] == "mcp-managed-github-sse":
+                raise RuntimeError("name conflict")
+            container = Container(kwargs["name"])
+            created.append(container)
+            return container
+
+    class Client:
+        containers = Containers()
+
+    runtime = DockerRuntime(client=Client())
+    checked = []
+    monkeypatch.setattr(runtime, "_verify_startup", lambda http, sse: checked.extend((http, sse)))
+    spec = ServerSpec("GitHub", "github", "npx", ["github-mcp"], {})
+    launch = Launch("image", ["--stdio", "npx github-mcp"], {})
+
+    try:
+        runtime.start(spec, launch, launch)
+    except RuntimeError as error:
+        assert str(error) == "name conflict"
+    else:
+        raise AssertionError("expected the second container name conflict")
+
+    assert checked == []
+    assert existing.removed is False
+    assert [container.removed for container in created] == [True]
+
+
+def test_docker_runtime_start_removes_both_new_containers_when_verification_fails(monkeypatch):
+    from app.runtime import DockerRuntime
+
+    class Container:
+        def __init__(self, name):
+            self.name = name
+            self.removed = False
+
+        def remove(self, force):
+            assert force is True
+            self.removed = True
+
+    containers = []
+
+    class Containers:
+        def run(self, _image, **kwargs):
+            container = Container(kwargs["name"])
+            containers.append(container)
+            return container
+
+    class Client:
+        containers = Containers()
+
+    runtime = DockerRuntime(client=Client())
+    checked = []
+
+    def verify_target(target, **kwargs):
+        checked.append(("streamable", target))
+        raise RuntimeError("MCP handshake failed")
+
+    def verify_health(target, **kwargs):
+        checked.append(("sse", target))
+
+    monkeypatch.setattr(runtime, "_verify_target", verify_target)
+    monkeypatch.setattr(runtime, "_verify_health", verify_health)
+    spec = ServerSpec("GitHub", "github", "npx", ["github-mcp"], {})
+    launch = Launch("image", ["--stdio", "npx github-mcp"], {})
+
+    try:
+        runtime.start(spec, launch, launch)
+    except RuntimeError as error:
+        assert str(error) == "MCP handshake failed"
+    else:
+        raise AssertionError("expected candidate verification failure")
+
+    assert checked == [("streamable", "http://mcp-managed-github:8000")]
+    assert [container.removed for container in containers] == [True, True]
+
+
+def test_docker_runtime_start_cleans_up_after_sse_verification_failure(monkeypatch):
+    from app.runtime import DockerRuntime
+
+    class Container:
+        def __init__(self, name, fail_remove=False):
+            self.name = name
+            self.removed = False
+            self.fail_remove = fail_remove
+
+        def remove(self, force):
+            assert force is True
+            self.removed = True
+            if self.fail_remove:
+                raise RuntimeError("cleanup failed")
+
+    containers = []
+
+    class DockerContainers:
+        def run(self, _image, **kwargs):
+            container = Container(kwargs["name"], fail_remove=kwargs["name"] == "mcp-managed-github")
+            containers.append(container)
+            return container
+
+    class Client:
+        containers = DockerContainers()
+
+    runtime = DockerRuntime(client=Client())
+    checks = []
+
+    def verify_http(target, **kwargs):
+        checks.append(("http", target))
+
+    def verify_sse(target, **kwargs):
+        checks.append(("sse", target))
+        raise RuntimeError("SSE health check failed")
+
+    monkeypatch.setattr(runtime, "_verify_target", verify_http)
+    monkeypatch.setattr(runtime, "_verify_health", verify_sse)
+    spec = ServerSpec("GitHub", "github", "npx", ["github-mcp"], {})
+    launch = Launch("image", ["--stdio", "npx github-mcp"], {})
+
+    try:
+        runtime.start(spec, launch, launch)
+    except RuntimeError as error:
+        assert str(error) == "SSE health check failed"
+    else:
+        raise AssertionError("expected SSE verification failure")
+
+    assert checks == [
+        ("http", "http://mcp-managed-github:8000"),
+        ("sse", "http://mcp-managed-github-sse:8000"),
+    ]
+    assert [container.removed for container in containers] == [True, True]
+
+
+def test_startup_verification_shares_one_45_second_deadline(monkeypatch):
+    from app.runtime import DockerRuntime
+
+    now = 100.0
+    deadlines = []
+
+    monkeypatch.setattr("app.runtime.time.monotonic", lambda: now)
+
+    class Runtime(DockerRuntime):
+        def _verify_target(self, target, *, deadline=None):
+            deadlines.append(("http", target, deadline))
+
+        def _verify_health(self, target, *, deadline=None):
+            deadlines.append(("sse", target, deadline))
+
+    Runtime()._verify_startup("http://mcp:8000", "http://mcp-sse:8000")
+
+    assert deadlines == [
+        ("http", "http://mcp:8000", 145.0),
+        ("sse", "http://mcp-sse:8000", 145.0),
+    ]
+
+
+def test_handshake_bounds_each_http_request_by_remaining_deadline(monkeypatch):
+    from app.runtime import DockerRuntime
+
+    now = 10.0
+    monkeypatch.setattr("app.runtime.time.monotonic", lambda: now)
+
+    class Response:
+        headers = {"content-type": "application/json"}
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"result": {"tools": []}}
+
+    class Client:
+        def __init__(self):
+            self.timeouts = []
+            self.methods = []
+
+        def post(self, _url, *, headers, json, timeout):
+            self.timeouts.append(timeout)
+            self.methods.append(json.get("method"))
+            nonlocal now
+            if len(self.timeouts) == 1:
+                now = 25.0
+            return Response()
+
+    client = Client()
+    DockerRuntime()._handshake("http://mcp:8000", client, deadline=40.0)
+
+    assert client.methods == ["initialize", "notifications/initialized", "tools/list"]
+    assert client.timeouts == [30.0, 15.0, 15.0]
+
+
+def test_handshake_does_not_issue_request_after_deadline(monkeypatch):
+    import pytest
+
+    from app.runtime import DockerRuntime
+
+    class Client:
+        def post(self, *_args, **_kwargs):
+            raise AssertionError("request should not begin after the deadline")
+
+    monkeypatch.setattr("app.runtime.time.monotonic", lambda: 50.0)
+
+    with pytest.raises(RuntimeError, match="验证超过 45 秒时限"):
+        DockerRuntime()._handshake("http://mcp:8000", Client(), deadline=49.0)
