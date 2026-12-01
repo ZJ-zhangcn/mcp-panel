@@ -5,7 +5,7 @@
 ## 能做什么
 
 - 从标准 MCP JSON 或表单导入 `npx`、`uvx` 服务配置
-- 为每个服务独立启动、隔离运行，并限制为 1 CPU / 512 MiB 内存
+- 为每个服务独立启动、隔离运行，并限制为 1 CPU / 512 MiB 内存；容器根目录只读、丢弃全部 capabilities、禁止提权并限制进程数
 - 一次创建，同时提供优先使用的 Streamable HTTP 与旧客户端需要的 SSE
 - 在切换编辑后的容器前，先完成 MCP `initialize → tools/list` 校验
 - 管理页可查看状态、重新验证工具、编辑和删除服务
@@ -197,6 +197,7 @@ uv run pytest -q
 - 管理页使用 `htpasswd` 登录；登录 Cookie 为 `Secure`、`HttpOnly`、`SameSite=Lax`，有效期 8 小时。
 - 托管服务的环境变量可能含上游 API Key，`data/` 必须作为敏感持久化数据保管，绝不提交到 Git。
 - Docker Socket 等同于宿主机的高权限入口；只把它挂载给可信的面板部署。
+- 托管容器以加固模式启动：`cap_drop: ALL`、`no-new-privileges:true`、`read_only: true`、`pids_limit: 256`，并以 tmpfs 提供 `/tmp`、`/root/.npm`、`/root/.cache`（npx / uvx 的运行时缓存与临时文件）的可写空间。镜像升级后如 MCP 包需要新的可写路径，需同步调整 `app/runtime.py` 中的 `MANAGED_TMPFS`。
 - SSE 容器以静默日志模式启动，避免包含专属密钥的回调 URL 出现在启动日志中。
 - 公开地址中的专属密钥可直接访问对应服务；密钥泄露时用服务卡片上的「轮换密钥」按钮作废旧地址。
 - 管理会话支持服务端吊销：退出登录后旧 Cookie 即使被重放也会失效。

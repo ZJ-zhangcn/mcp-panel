@@ -34,6 +34,11 @@ MCP_PROXY_HEADERS = {"accept", "content-type", "mcp-session-id", "last-event-id"
 MCP_PROXY_TIMEOUT_SECONDS = 180.0
 MCP_SESSION_TIMEOUT_MS = 7_200_000  # 2 hours
 SSE_SUBSCRIPTION_TIMEOUT_SECONDS = 3600.0
+SESSION_LIFETIME_SECONDS = 8 * 60 * 60
+REVOKED_SESSIONS_SCHEMA = (
+    "subject TEXT NOT NULL, issued_at INTEGER NOT NULL, jti TEXT NOT NULL, "
+    "PRIMARY KEY (subject, issued_at, jti)"
+)
 
 logger = logging.getLogger("mcp-panel")
 
@@ -165,19 +170,25 @@ def load_session_secret() -> str:
     return generated
 
 
-def create_session(username: str, secret: str) -> tuple[str, int]:
+def create_session(username: str, secret: str) -> tuple[str, int, str]:
     issued_at = int(time.time())
+    jti = secrets.token_urlsafe(16)
     payload = base64.urlsafe_b64encode(
         json.dumps(
-            {"sub": username, "iat": issued_at, "exp": issued_at + 8 * 60 * 60},
+            {
+                "sub": username,
+                "iat": issued_at,
+                "exp": issued_at + SESSION_LIFETIME_SECONDS,
+                "jti": jti,
+            },
             separators=(",", ":"),
         ).encode()
     ).decode().rstrip("=")
     signature = hmac.new(secret.encode(), payload.encode(), hashlib.sha256).hexdigest()
-    return f"{payload}.{signature}", issued_at
+    return f"{payload}.{signature}", issued_at, jti
 
 
-def session_claims(token: str | None, secret: str) -> tuple[str, int] | None:
+def session_claims(token: str | None, secret: str) -> tuple[str, int, str] | None:
     if not token or "." not in token:
         return None
     payload, signature = token.rsplit(".", 1)
@@ -190,9 +201,10 @@ def session_claims(token: str | None, secret: str) -> tuple[str, int] | None:
         subject = session.get("sub")
         issued_at = int(session["iat"])
         expires_at = int(session["exp"])
-        if not isinstance(subject, str) or expires_at < int(time.time()):
+        jti = session.get("jti", "")
+        if not isinstance(subject, str) or not isinstance(jti, str) or expires_at < int(time.time()):
             return None
-        return subject, issued_at
+        return subject, issued_at, jti
     except (ValueError, TypeError, KeyError, json.JSONDecodeError):
         return None
 
@@ -381,14 +393,29 @@ class Store:
                 """
             )
             self.connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS revoked_sessions (
-                    subject TEXT NOT NULL,
-                    issued_at INTEGER NOT NULL,
-                    PRIMARY KEY (subject, issued_at)
-                )
-                """
+                f"CREATE TABLE IF NOT EXISTS revoked_sessions ({REVOKED_SESSIONS_SCHEMA})"
             )
+            revoked_columns = {row[1] for row in self.connection.execute("PRAGMA table_info(revoked_sessions)")}
+            if "jti" not in revoked_columns:
+                self.connection.execute("DROP TABLE IF EXISTS revoked_sessions_legacy")
+                self.connection.execute("ALTER TABLE revoked_sessions RENAME TO revoked_sessions_legacy")
+                self.connection.execute(
+                    f"CREATE TABLE revoked_sessions ({REVOKED_SESSIONS_SCHEMA})"
+                )
+            # DDL runs outside sqlite3's implicit transaction, so a crash after
+            # the rename can leave the old rows behind.  Merge them (as legacy
+            # jti="") on every startup so a logged-out legacy cookie cannot
+            # become valid again after an interrupted upgrade.
+            legacy_table = self.connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'revoked_sessions_legacy'"
+            ).fetchone()
+            if legacy_table:
+                self.connection.execute(
+                    "INSERT OR IGNORE INTO revoked_sessions (subject, issued_at, jti) "
+                    "SELECT subject, issued_at, '' FROM revoked_sessions_legacy"
+                )
+                self.connection.execute("DROP TABLE revoked_sessions_legacy")
+            self.purge_expired_revoked_sessions()
             columns = {row[1] for row in self.connection.execute("PRAGMA table_info(servers)")}
             if "access_key" not in columns:
                 self.connection.execute("ALTER TABLE servers ADD COLUMN access_key TEXT")
@@ -485,23 +512,31 @@ class Store:
             self.connection.commit()
             return cursor.rowcount == 1
 
-    def revoke_session(self, subject: str, issued_at: int) -> None:
+    def revoke_session(self, subject: str, issued_at: int, jti: str) -> None:
         with self._lock:
+            self.purge_expired_revoked_sessions()
             self.connection.execute(
-                "INSERT OR IGNORE INTO revoked_sessions (subject, issued_at) VALUES (?, ?)",
-                (subject, issued_at),
+                "INSERT OR IGNORE INTO revoked_sessions (subject, issued_at, jti) VALUES (?, ?, ?)",
+                (subject, issued_at, jti),
             )
             self.connection.commit()
 
-    def is_session_revoked(self, subject: str, issued_at: int) -> bool:
+    def is_session_revoked(self, subject: str, issued_at: int, jti: str) -> bool:
         with self._lock:
             return (
                 self.connection.execute(
-                    "SELECT 1 FROM revoked_sessions WHERE subject = ? AND issued_at = ?",
-                    (subject, issued_at),
+                    "SELECT 1 FROM revoked_sessions WHERE subject = ? AND issued_at = ? AND jti = ?",
+                    (subject, issued_at, jti),
                 ).fetchone()
                 is not None
             )
+
+    def purge_expired_revoked_sessions(self, now: int | None = None) -> None:
+        cutoff = (int(time.time()) if now is None else now) - SESSION_LIFETIME_SECONDS
+        with self._lock:
+            self.connection.execute("DELETE FROM revoked_sessions WHERE issued_at < ?", (cutoff,))
+            self.connection.commit()
+
 
 def public_server(spec: ServerSpec, status: str) -> dict[str, Any]:
     return {
@@ -583,7 +618,7 @@ def create_app(
     if reconcile:
         runtime.reconcile({spec.slug for spec, _ in store.list()})
 
-    def require_admin(request: Request) -> tuple[str, int]:
+    def require_admin(request: Request) -> tuple[str, int, str]:
         claims = session_claims(request.cookies.get("mcp_panel_session"), active_session_secret)
         if claims is None or store.is_session_revoked(*claims):
             raise HTTPException(status_code=401, detail="请先登录")
@@ -593,11 +628,11 @@ def create_app(
     def login(payload: LoginRequest, response: Response) -> None:
         if not active_authenticator.verify(payload.username.strip(), payload.password):
             raise HTTPException(status_code=401, detail="用户名或密码错误")
-        session_token, issued_at = create_session(payload.username.strip(), active_session_secret)
+        session_token, _, _ = create_session(payload.username.strip(), active_session_secret)
         response.set_cookie(
             "mcp_panel_session",
             session_token,
-            max_age=8 * 60 * 60,
+            max_age=SESSION_LIFETIME_SECONDS,
             httponly=True,
             secure=True,
             samesite="lax",
@@ -606,8 +641,8 @@ def create_app(
 
     @app.post("/api/auth/logout", status_code=204)
     def logout(request: Request, response: Response) -> None:
-        subject, issued_at = require_admin(request)
-        store.revoke_session(subject, issued_at)
+        claims = require_admin(request)
+        store.revoke_session(*claims)
         response.delete_cookie("mcp_panel_session", path="/", secure=True, samesite="lax")
 
     @app.get("/api/auth/session", status_code=204)

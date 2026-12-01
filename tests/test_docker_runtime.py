@@ -144,11 +144,41 @@ def test_docker_runtime_creates_an_isolated_restartable_mcp_container(monkeypatc
     assert options["labels"]["mcp-panel.slug"] == "github"
     assert options["labels"]["mcp-panel.transport"] == "streamable-http"
     assert options["environment"] == {"GITHUB_TOKEN": "private"}
+    assert options["cap_drop"] == ["ALL"]
+    assert options["security_opt"] == ["no-new-privileges:true"]
+    assert options["pids_limit"] == 256
+    assert options["read_only"] is True
+    assert options["tmpfs"] == {
+        "/tmp": "rw,exec,nosuid,nodev,size=64m",
+        "/root/.npm": "rw,exec,nosuid,nodev,size=192m",
+        "/root/.cache": "rw,exec,nosuid,nodev,size=192m",
+    }
     sse_image, sse_options = client.containers.runs[1]
     assert sse_image == sse_launch.image
     assert sse_options["name"] == "mcp-managed-github-sse"
     assert sse_options["labels"]["mcp-panel.transport"] == "sse"
     assert sse_options["environment"] == {"GITHUB_TOKEN": "private"}
+    for key in ("cap_drop", "security_opt", "pids_limit", "read_only", "tmpfs"):
+        assert sse_options[key] == options[key]
+
+
+def test_managed_container_tmpfs_covers_npm_uv_and_scratch_paths():
+    from app.runtime import MANAGED_TMPFS
+
+    assert set(MANAGED_TMPFS) == {"/tmp", "/root/.npm", "/root/.cache"}
+    assert all("size=" in options for options in MANAGED_TMPFS.values())
+
+
+def _size_mb(value: str) -> int:
+    assert value.endswith("m")
+    return int(value.removesuffix("m"))
+
+
+def test_managed_tmpfs_total_stays_below_the_memory_limit():
+    from app.runtime import MANAGED_TMPFS
+
+    total = sum(_size_mb(options.split("size=")[1].split(",")[0]) for options in MANAGED_TMPFS.values())
+    assert total <= 512
 
 
 def test_docker_runtime_start_does_not_remove_existing_container_on_name_conflict():

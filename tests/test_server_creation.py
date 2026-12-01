@@ -1,3 +1,7 @@
+import base64
+import hashlib
+import hmac
+import json
 import re
 import sqlite3
 import time
@@ -165,6 +169,128 @@ def test_logout_revokes_the_session_token_server_side(tmp_path):
     replay = TestClient(client.app, base_url="https://mcp.942645.xyz")
     replay.cookies.set("mcp_panel_session", session_cookie)
     assert replay.get("/api/servers").status_code == 401
+
+
+def legacy_session_token(username: str, issued_at: int, secret: str) -> str:
+    payload = base64.urlsafe_b64encode(
+        json.dumps(
+            {"sub": username, "iat": issued_at, "exp": issued_at + 8 * 60 * 60},
+            separators=(",", ":"),
+        ).encode()
+    ).decode().rstrip("=")
+    signature = hmac.new(secret.encode(), payload.encode(), hashlib.sha256).hexdigest()
+    return f"{payload}.{signature}"
+
+
+def test_same_second_logins_have_distinct_jti_and_logout_revokes_only_that_session(tmp_path, monkeypatch):
+    import app.main as main
+
+    fixed_now = int(time.time())
+    monkeypatch.setattr(main.time, "time", lambda: fixed_now)
+    app = make_app(tmp_path, FakeRuntime())
+
+    first = browser_client(app)
+    second = browser_client(app)
+    assert first.post(
+        "/api/auth/login", json={"username": "operator", "password": "correct-password"}
+    ).status_code == 204
+    assert second.post(
+        "/api/auth/login", json={"username": "operator", "password": "correct-password"}
+    ).status_code == 204
+
+    first_token = first.cookies.get("mcp_panel_session")
+    second_token = second.cookies.get("mcp_panel_session")
+    assert first_token != second_token
+    first_subject, first_iat, first_jti = main.session_claims(first_token, "test-session-secret")
+    second_subject, second_iat, second_jti = main.session_claims(second_token, "test-session-secret")
+    assert first_subject == second_subject == "operator"
+    assert first_iat == second_iat == fixed_now
+    assert first_jti and second_jti and first_jti != second_jti
+
+    assert first.post("/api/auth/logout").status_code == 204
+    replay_first = TestClient(app, base_url="https://mcp.942645.xyz")
+    replay_first.cookies.set("mcp_panel_session", first_token)
+    replay_second = TestClient(app, base_url="https://mcp.942645.xyz")
+    replay_second.cookies.set("mcp_panel_session", second_token)
+
+    assert replay_first.get("/api/servers").status_code == 401
+    assert replay_second.get("/api/servers").status_code == 200
+
+
+def test_legacy_revocation_rows_survive_the_jti_migration(tmp_path):
+    database = tmp_path / "panel.sqlite3"
+    connection = sqlite3.connect(database)
+    connection.execute(
+        "CREATE TABLE revoked_sessions ("
+        "subject TEXT NOT NULL, issued_at INTEGER NOT NULL, PRIMARY KEY (subject, issued_at))"
+    )
+    revoked_at = int(time.time()) - 60
+    connection.execute("INSERT INTO revoked_sessions VALUES ('operator', ?)", (revoked_at,))
+    connection.execute("INSERT INTO revoked_sessions VALUES ('operator', ?)", (int(time.time()) - 10,))
+    connection.commit()
+    connection.close()
+
+    app = make_app(tmp_path, FakeRuntime())
+    columns = {
+        row[1]
+        for row in sqlite3.connect(database).execute("PRAGMA table_info(revoked_sessions)")
+    }
+    assert "jti" in columns
+
+    revoked_token = legacy_session_token("operator", revoked_at, "test-session-secret")
+    valid_token = legacy_session_token("operator", int(time.time()) - 10, "test-session-secret")
+    revoked_client = TestClient(app, base_url="https://mcp.942645.xyz")
+    revoked_client.cookies.set("mcp_panel_session", revoked_token)
+    valid_client = TestClient(app, base_url="https://mcp.942645.xyz")
+    valid_client.cookies.set("mcp_panel_session", valid_token)
+
+    assert revoked_client.get("/api/servers").status_code == 401
+    assert valid_client.get("/api/servers").status_code == 200
+
+
+def test_interrupted_jti_migration_is_completed_on_the_next_startup(tmp_path):
+    database = tmp_path / "panel.sqlite3"
+    revoked_at = int(time.time()) - 60
+    connection = sqlite3.connect(database)
+    connection.execute(
+        "CREATE TABLE revoked_sessions_legacy ("
+        "subject TEXT NOT NULL, issued_at INTEGER NOT NULL, PRIMARY KEY (subject, issued_at))"
+    )
+    connection.execute("INSERT INTO revoked_sessions_legacy VALUES ('operator', ?)", (revoked_at,))
+    connection.execute(
+        "CREATE TABLE revoked_sessions ("
+        "subject TEXT NOT NULL, issued_at INTEGER NOT NULL, jti TEXT NOT NULL, "
+        "PRIMARY KEY (subject, issued_at, jti))"
+    )
+    connection.commit()
+    connection.close()
+
+    make_app(tmp_path, FakeRuntime())
+
+    from app.main import Store
+
+    store = Store(database)
+    assert store.is_session_revoked("operator", revoked_at, "")
+    remaining = sqlite3.connect(database).execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'revoked_sessions_legacy'"
+    ).fetchone()
+    assert remaining is None
+
+
+def test_expired_revoked_sessions_are_purged_but_live_ones_are_kept(tmp_path):
+    from app.main import SESSION_LIFETIME_SECONDS, Store
+
+    store = Store(tmp_path / "panel.sqlite3")
+    now = int(time.time())
+    expired_at = now - SESSION_LIFETIME_SECONDS - 1
+    live_at = now - 10
+    store.revoke_session("operator", expired_at, "expired-jti")
+    store.revoke_session("operator", live_at, "live-jti")
+
+    store.purge_expired_revoked_sessions(now)
+
+    assert store.is_session_revoked("operator", live_at, "live-jti")
+    assert not store.is_session_revoked("operator", expired_at, "expired-jti")
 
 
 def test_panel_defaults_new_mcp_services_to_stateful_transport(tmp_path):

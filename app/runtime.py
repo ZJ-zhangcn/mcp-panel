@@ -14,6 +14,17 @@ if TYPE_CHECKING:
 NETWORK = "mcp-managed"
 CONTAINER_PREFIX = "mcp-managed-"
 
+# supergateway images run as root with HOME=/root; npx writes its cache under
+# ~/.npm and uvx writes under ~/.cache/uv.  A read-only root filesystem needs
+# those paths (plus /tmp for package/stdio servers' scratch files) writable.
+# tmpfs pages count against mem_limit, so the sizes stay below it.
+MANAGED_TMPFS = {
+    "/tmp": "rw,exec,nosuid,nodev,size=64m",
+    "/root/.npm": "rw,exec,nosuid,nodev,size=192m",
+    "/root/.cache": "rw,exec,nosuid,nodev,size=192m",
+}
+MANAGED_PIDS_LIMIT = 256
+
 
 class DockerRuntime:
     def __init__(self, client: docker.DockerClient | None = None):
@@ -49,6 +60,11 @@ class DockerRuntime:
             restart_policy={"Name": "unless-stopped"},
             mem_limit="512m",
             nano_cpus=1_000_000_000,
+            cap_drop=["ALL"],
+            security_opt=["no-new-privileges:true"],
+            pids_limit=MANAGED_PIDS_LIMIT,
+            read_only=True,
+            tmpfs=MANAGED_TMPFS,
             labels={"mcp-panel.managed": "true", "mcp-panel.slug": spec.slug, "mcp-panel.transport": transport},
         )
 
