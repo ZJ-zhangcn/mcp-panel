@@ -1121,14 +1121,14 @@ def test_panel_uses_the_dark_ops_dashboard_layout_on_desktop_and_mobile(tmp_path
 
     assert 'class="brand-mark"' in page.text
     assert "service-status" in page.text
-    assert "连接地址" in page.text
-    assert "connection-help" in page.text
-    assert "#servers { display:grid; grid-template-columns:1fr;" in page.text
-    assert "@media (max-width:640px)" in page.text
-    assert ".card-controls { width:100%; flex-wrap:wrap;" in page.text
-    assert ".endpoint .copy,.header-actions button,.card-controls button { min-height:44px;" in page.text
-    assert ".endpoint code { overflow-wrap:anywhere; white-space:normal; font-size:13px; }" in page.text
-    assert ".field-hint code { display:inline; flex:none;" in page.text
+    assert "backdrop-filter:" in page.text
+    assert "Streamable HTTP 地址" in page.text
+    assert "repeat(auto-fill, minmax(350px, 1fr))" in page.text
+    assert "@media (max-width: 640px)" in page.text
+    assert "grid-template-columns: 1fr;" in page.text
+    assert "min-height: 44px;" in page.text
+    assert "overflow-wrap: anywhere;" in page.text
+    assert ".field-hint code" in page.text
 
 
 def test_panel_gives_the_verify_button_immediate_loading_feedback(tmp_path):
@@ -1171,7 +1171,7 @@ def test_panel_page_accepts_key_value_environment_lines(tmp_path):
     page = browser_client(make_app(tmp_path, FakeRuntime())).get("/")
 
     assert "KEY=value，每行一个" in page.text
-    assert "env:$('env').value" in page.text
+    assert re.search(r"env:\s*\$\('env'\)\.value", page.text)
 
 
 def test_panel_can_verify_the_actual_mcp_contract_for_a_service(tmp_path):

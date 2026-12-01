@@ -1,151 +1,2869 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="twilight">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>MCP 服务台</title>
   <style>
-    :root { color-scheme:dark; --canvas:#090d0b; --panel:#111713; --panel-raised:#151d18; --field:#0b100d; --line:#28342d; --line-strong:#3c5143; --text:#eff6f0; --muted:#a2b0a6; --green:#56df8a; --green-dark:#123b26; --danger:#ff9e9e; }
-    * { box-sizing:border-box; }
-    body { min-height:100dvh; margin:0; background:radial-gradient(900px 420px at 15% -10%,#15311f50,transparent 70%),var(--canvas); color:var(--text); font:14px/1.5 ui-sans-serif,system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif; }
-    button,input,select,textarea { font:inherit; } button { cursor:pointer; } [hidden] { display:none !important; }
-    .login-shell { min-height:100dvh; display:grid; place-items:center; padding:24px; }
-    .login-card { width:min(420px,100%); padding:30px; border:1px solid var(--line-strong); border-radius:18px; background:var(--panel); box-shadow:0 24px 80px #0008; }
-    .login-brand,.brand { display:flex; align-items:center; gap:12px; }
-    .brand-mark { position:relative; width:30px; height:30px; flex:none; overflow:hidden; border:1px solid #4bd77f; border-radius:9px; background:#10271a; box-shadow:inset 0 0 0 1px #5be58d22; }
-    .brand-mark::before,.brand-mark::after { position:absolute; content:""; background:var(--green); transform:rotate(45deg); } .brand-mark::before { width:13px; height:13px; top:3px; left:8px; opacity:.9; } .brand-mark::after { width:11px; height:11px; right:3px; bottom:3px; opacity:.45; }
-    .login-brand { margin-bottom:28px; } h1 { margin:0; font-size:17px; letter-spacing:.01em; } .subtitle { margin:2px 0 0; color:var(--muted); font-size:12px; }
-    .login-card h2 { margin:0 0 6px; font-size:19px; } .login-card > p { margin:0 0 21px; color:var(--muted); }
-    .login-fields { display:grid; gap:15px; } label { display:grid; gap:6px; color:#c9d6cc; font-size:12px; }
-    input,select,textarea { width:100%; padding:10px 11px; color:var(--text); background:var(--field); border:1px solid var(--line); border-radius:9px; } input:focus,select:focus,textarea:focus,button:focus-visible { outline:2px solid var(--green); outline-offset:2px; border-color:var(--green); }
-    .login-submit { width:100%; margin-top:22px; } .login-notice { min-height:20px; margin:13px 0 0; color:var(--danger); font-size:12px; }
-    .shell { width:min(1160px,calc(100% - 48px)); margin:auto; }
-    header { display:flex; align-items:center; justify-content:space-between; gap:18px; padding:24px 0; border-bottom:1px solid var(--line); } .header-actions { display:flex; gap:9px; align-items:center; }
-    main { padding:36px 0 80px; } .toolbar { display:flex; align-items:end; justify-content:space-between; gap:20px; margin-bottom:18px; } h2 { margin:0 0 5px; font-size:19px; letter-spacing:-.02em; } .hint { margin:0; color:var(--muted); } .connection-help { max-width:360px; margin:0; padding:9px 11px; border:1px solid #245237; border-radius:10px; color:#bfe9ca; background:#102318; font-size:12px; }
-    .primary,.secondary,.danger { min-height:34px; padding:7px 11px; border:1px solid var(--line-strong); border-radius:9px; color:var(--text); background:var(--panel-raised); transition:border-color .16s ease,background .16s ease,transform .16s ease,box-shadow .16s ease; } button:not(:disabled) { cursor:pointer; } .primary { border-color:#63e998; color:#082111; background:var(--green); font-weight:750; } .primary:hover:not(:disabled) { background:#70eba0; transform:translateY(-1px); box-shadow:0 5px 16px #4bd77f33; } .secondary:hover:not(:disabled) { border-color:#66806d; background:#19231d; } .danger { color:var(--danger); } .danger:hover:not(:disabled) { border-color:#774545; background:#241616; } button:active:not(:disabled) { transform:translateY(1px); box-shadow:none; } button:disabled { cursor:wait; opacity:.82; } .primary.loading,.secondary.loading { display:inline-flex; align-items:center; justify-content:center; gap:6px; min-width:96px; } .primary.loading::before,.secondary.loading::before { content:""; width:10px; height:10px; border:2px solid; border-radius:50%; animation:verify-spin .7s linear infinite; } .primary.loading::before { border-color:#08211155; border-top-color:#082111; } .secondary.loading { border-color:#3bd978; color:#d3f6dd; } .secondary.loading::before { border-color:#57e88a; border-top-color:transparent; } @keyframes verify-spin { to { transform:rotate(360deg); } }
-    #servers { display:grid; grid-template-columns:1fr; gap:14px; } .card { padding:20px; border:1px solid var(--line); border-radius:15px; background:var(--panel); } .card:hover { border-color:#405447; } .card-head { display:flex; justify-content:space-between; gap:14px; align-items:start; } .service-title-row { display:flex; align-items:center; gap:10px; } .name { margin:0; font-size:16px; } .service-status { display:inline-flex; align-items:center; gap:6px; color:#a9d8b6; font-size:12px; } .service-status::before { width:7px; height:7px; content:""; border-radius:50%; background:var(--green); box-shadow:0 0 0 3px #56df8a17; } .service-status.offline { color:var(--muted); } .service-status.offline::before { background:#778279; box-shadow:none; }
-    .endpoint-label { display:block; margin:17px 0 7px; color:var(--muted); font-size:11px; font-weight:650; letter-spacing:.04em; } .endpoint { display:flex; gap:8px; margin:0; } .endpoint code { flex:1; min-width:0; overflow:hidden; padding:10px 11px; color:#c3e7cd; text-overflow:ellipsis; white-space:nowrap; border:1px solid #26342b; border-radius:9px; background:var(--field); font:12px/1.3 ui-monospace,SFMono-Regular,Menlo,monospace; } .copy { flex:none; padding-inline:12px; }
-    .version-panel { display:grid; gap:3px; margin-top:14px; padding:9px 11px; border:1px solid #263a2c; border-radius:9px; background:var(--field); font:11px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace; } .version-line { display:block; overflow-wrap:anywhere; } .version-configured { color:#b8d9c1; } .version-actual { color:#a7ebb9; } .version-actual.pending { color:var(--muted); }
-    .card-foot { display:flex; align-items:center; justify-content:space-between; gap:14px; margin-top:14px; color:var(--muted); font-size:12px; } .service-key { color:#94a39a; font:11px ui-monospace,SFMono-Regular,Menlo,monospace; } .card-controls { display:flex; gap:7px; align-items:center; } .tool-panel { margin-top:17px; padding:15px; border:1px solid #2d4234; border-radius:11px; background:var(--field); } .tool-panel[hidden] { display:none; } .tool-panel h4 { margin:0; color:#d7f4df; font-size:12px; } .tool-list { display:grid; gap:9px; margin:11px 0 0; padding:0; list-style:none; } .tool-list li { padding-top:9px; border-top:1px solid #1d2921; } .tool-list li:first-child { padding-top:0; border-top:0; } .tool-name { display:block; color:#aef0c2; font:600 12px ui-monospace,SFMono-Regular,Menlo,monospace; } .tool-description { display:block; margin-top:3px; color:var(--muted); font-size:12px; line-height:1.5; }
-    .empty { padding:52px 20px; border:1px dashed var(--line-strong); border-radius:15px; color:var(--muted); text-align:center; } #notice { position:fixed; right:24px; bottom:24px; z-index:5; max-width:min(390px,calc(100% - 48px)); margin:0; padding:11px 13px; border:1px solid #2f6240; border-radius:10px; color:#c8f1d3; background:#112218; box-shadow:0 12px 36px #0007; pointer-events:none; } #notice:empty { display:none; } #notice.error { border-color:#704949; color:var(--danger); background:#261717; }
-    dialog { width:min(650px,calc(100% - 26px)); padding:0; border:1px solid var(--line-strong); border-radius:16px; color:var(--text); background:var(--panel); box-shadow:0 20px 80px #000b; } dialog::backdrop { background:#030503c9; } .dialog-head { display:flex; align-items:start; justify-content:space-between; padding:20px 22px; border-bottom:1px solid var(--line); } .dialog-head h2 { font-size:17px;}.icon-close { padding:3px 8px; border:0; color:var(--muted); background:none; font-size:20px; } #server-form { padding:20px 22px 22px; } .import { padding:13px; margin-bottom:18px; border:1px solid var(--line); border-radius:10px; background:#0e130f; } .import summary { color:#c5d5c8; cursor:pointer; } .grid { display:grid; grid-template-columns:1fr 1fr; gap:14px; } .full { grid-column:1/-1; } textarea { min-height:84px; resize:vertical; font:12px ui-monospace,SFMono-Regular,Menlo,monospace; } .field-hint { color:var(--muted); font-size:11px; } .field-hint code { display:inline; flex:none; width:auto; overflow:visible; padding:1px 4px; color:#c3e7cd; white-space:normal; border:1px solid #26342b; border-radius:4px; background:var(--field); font:11px ui-monospace,SFMono-Regular,Menlo,monospace; } .switch { display:flex; align-items:center; gap:8px; margin-top:16px; color:var(--muted); } .switch input { width:auto; accent-color:var(--green); } .dialog-notice { min-height:18px; margin:14px 0 0; color:var(--muted); font-size:12px; } .dialog-notice.error { color:var(--danger); } .actions { display:flex; justify-content:flex-end; gap:9px; margin-top:20px; }
-    @media (max-width:640px) { .shell { width:min(100% - 24px,1160px); } header { align-items:flex-start; padding:17px 0; } .header-actions { gap:6px; } .header-actions button { padding-inline:9px; } .brand .subtitle { display:none; } main { padding:25px 0 64px; } .toolbar { align-items:start; flex-direction:column; margin-bottom:14px; } .connection-help { max-width:none; width:100%; } .card { padding:16px; } .endpoint { align-items:stretch; } .endpoint code { overflow-wrap:anywhere; white-space:normal; font-size:13px; } .endpoint .copy,.header-actions button,.card-controls button { min-height:44px; } .card-foot { display:block; } .card-controls { width:100%; flex-wrap:wrap; margin-top:12px; } .card-controls button { flex:1 1 calc(50% - 4px); } .grid { grid-template-columns:1fr; } .full { grid-column:auto; } .login-card { padding:24px; } #notice { right:12px; bottom:12px; max-width:calc(100% - 24px); } }
+    :root {
+      color-scheme: dark;
+      --bg-base: #0d131d;
+      --glass-surface: rgba(255, 255, 255, 0.052);
+      --glass-surface-hover: rgba(255, 255, 255, 0.09);
+      --glass-elevated: rgba(15, 20, 30, 0.80);
+      --glass-input: rgba(6, 10, 16, 0.28);
+      --glass-pill: rgba(255, 255, 255, 0.075);
+      --glass-pill-active: rgba(255, 255, 255, 0.16);
+      --border: rgba(255, 255, 255, 0.12);
+      --border-strong: rgba(255, 255, 255, 0.24);
+      --specular: inset 0 1px 0 rgba(255, 255, 255, 0.13);
+      --text: #f3f6fa;
+      --text-soft: #d5dfeb;
+      --muted: #9aa9bc;
+      --accent: #4fe396;
+      --accent-strong: #34d381;
+      --accent-soft: rgba(79, 227, 150, 0.14);
+      --accent-border: rgba(79, 227, 150, 0.36);
+      --amber: #f5c364;
+      --amber-soft: rgba(245, 195, 100, 0.14);
+      --danger: #ff8e8e;
+      --danger-soft: rgba(255, 107, 107, 0.14);
+      --danger-border: rgba(255, 118, 118, 0.36);
+      --shadow-card: 0 14px 36px rgba(0, 0, 0, 0.26);
+      --shadow-modal: 0 28px 90px rgba(0, 0, 0, 0.58);
+      --dim-opacity: 0.26;
+      --backdrop-blur: 0px;
+      --font-sans: ui-sans-serif, system-ui, -apple-system, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    html[data-theme="daylight"] {
+      color-scheme: light;
+      --bg-base: #dce6f2;
+      --glass-surface: rgba(255, 255, 255, 0.56);
+      --glass-surface-hover: rgba(255, 255, 255, 0.72);
+      --glass-elevated: rgba(248, 251, 255, 0.84);
+      --glass-input: rgba(255, 255, 255, 0.64);
+      --glass-pill: rgba(20, 35, 60, 0.06);
+      --glass-pill-active: rgba(255, 255, 255, 0.85);
+      --border: rgba(20, 35, 60, 0.12);
+      --border-strong: rgba(20, 35, 60, 0.22);
+      --specular: inset 0 1px 0 rgba(255, 255, 255, 0.82);
+      --text: #131c28;
+      --text-soft: #2e3c4e;
+      --muted: #5a6a7e;
+      --accent: #0f9f5f;
+      --accent-strong: #0c8750;
+      --accent-soft: rgba(15, 159, 95, 0.12);
+      --accent-border: rgba(15, 159, 95, 0.35);
+      --amber: #b87308;
+      --amber-soft: rgba(184, 115, 8, 0.12);
+      --danger: #c93434;
+      --danger-soft: rgba(201, 52, 52, 0.11);
+      --danger-border: rgba(201, 52, 52, 0.32);
+      --shadow-card: 0 14px 36px rgba(18, 35, 62, 0.10);
+      --shadow-modal: 0 24px 72px rgba(18, 35, 62, 0.22);
+      --dim-opacity: 0.12;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      min-height: 100dvh;
+      margin: 0;
+    }
+
+    body {
+      position: relative;
+      background: var(--bg-base);
+      color: var(--text);
+      font: 14px/1.55 var(--font-sans);
+      -webkit-font-smoothing: antialiased;
+      overflow-x: hidden;
+    }
+
+    button, input, select, textarea {
+      font: inherit;
+      color: inherit;
+    }
+
+    button:not(:disabled) {
+      cursor: pointer;
+    }
+
+    [hidden] {
+      display: none !important;
+    }
+
+    /* ---------- Atmospheric Backdrop ---------- */
+    .backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: -2;
+      overflow: hidden;
+      pointer-events: none;
+      background: var(--bg-base);
+      transition: background 0.35s ease;
+    }
+
+    .backdrop-art {
+      position: absolute;
+      inset: -24px;
+      background-position: center;
+      background-size: cover;
+      background-repeat: no-repeat;
+      filter: blur(var(--backdrop-blur));
+      transform: scale(1.03);
+      transition: filter 0.3s ease, opacity 0.35s ease;
+    }
+
+    html[data-theme="twilight"] .backdrop-art {
+      background-image:
+        radial-gradient(64% 48% at 58% 34%, rgba(212, 148, 128, 0.42), transparent 68%),
+        radial-gradient(56% 46% at 22% 20%, rgba(104, 145, 192, 0.44), transparent 70%),
+        radial-gradient(80% 56% at 50% 94%, rgba(34, 62, 88, 0.82), transparent 74%),
+        linear-gradient(165deg, #2d3b52 0%, #4d4f63 36%, #2f3b50 66%, #141e2c 100%);
+    }
+
+    html[data-theme="aurora"] .backdrop-art {
+      background-image:
+        radial-gradient(55% 45% at 18% 12%, rgba(79, 227, 150, 0.24), transparent 68%),
+        radial-gradient(60% 50% at 84% 24%, rgba(56, 178, 172, 0.22), transparent 70%),
+        radial-gradient(70% 55% at 50% 90%, rgba(18, 58, 44, 0.65), transparent 74%),
+        linear-gradient(155deg, #0b1615 0%, #102420 46%, #0b1318 100%);
+    }
+
+    html[data-theme="midnight"] .backdrop-art {
+      background-image:
+        radial-gradient(52% 45% at 76% 18%, rgba(124, 98, 224, 0.28), transparent 68%),
+        radial-gradient(55% 48% at 16% 78%, rgba(58, 120, 214, 0.22), transparent 70%),
+        linear-gradient(165deg, #0d111d 0%, #161b2e 50%, #0a0d16 100%);
+    }
+
+    html[data-theme="daylight"] .backdrop-art {
+      background-image:
+        radial-gradient(58% 50% at 20% 15%, rgba(124, 198, 255, 0.45), transparent 70%),
+        radial-gradient(52% 48% at 82% 24%, rgba(145, 232, 195, 0.42), transparent 70%),
+        radial-gradient(64% 50% at 50% 92%, rgba(182, 208, 240, 0.55), transparent 72%),
+        linear-gradient(160deg, #d7e5f5 0%, #e5eef8 52%, #cfdced 100%);
+    }
+
+    .backdrop-waves {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      opacity: 0.42;
+      mix-blend-mode: soft-light;
+    }
+
+    .backdrop-scrim {
+      position: absolute;
+      inset: 0;
+      background:
+        radial-gradient(circle at 50% 24%, transparent 0%, rgba(7, 10, 15, var(--dim-opacity)) 78%),
+        linear-gradient(180deg, rgba(8, 11, 16, calc(var(--dim-opacity) * 0.65)) 0%, rgba(8, 11, 16, calc(var(--dim-opacity) * 1.15)) 100%);
+      transition: background 0.3s ease;
+    }
+
+    html[data-theme="daylight"] .backdrop-scrim {
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.14) 0%, rgba(226, 236, 248, 0.28) 100%);
+    }
+
+    /* ---------- Shared Controls & Inputs ---------- */
+    .glass-panel {
+      background: var(--glass-surface);
+      border: 1px solid var(--border);
+      box-shadow: var(--specular), var(--shadow-card);
+      backdrop-filter: blur(20px) saturate(145%);
+      -webkit-backdrop-filter: blur(20px) saturate(145%);
+    }
+
+    input, select, textarea {
+      width: 100%;
+      padding: 10px 12px;
+      color: var(--text);
+      background: var(--glass-input);
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      transition: border-color 0.18s ease, box-shadow 0.18s ease, background 0.18s ease;
+    }
+
+    select option {
+      background: #171e2b;
+      color: #f3f6fa;
+    }
+
+    html[data-theme="daylight"] select option {
+      background: #f4f8fc;
+      color: #131c28;
+    }
+
+    input::placeholder, textarea::placeholder {
+      color: var(--muted);
+      opacity: 0.78;
+    }
+
+    input:focus, select:focus, textarea:focus, button:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+      border-color: var(--accent);
+    }
+
+    .primary, .secondary, .danger, .ghost-icon {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      min-height: 36px;
+      padding: 7px 13px;
+      border-radius: 11px;
+      border: 1px solid var(--border);
+      background: var(--glass-pill);
+      color: var(--text);
+      font-size: 13px;
+      font-weight: 550;
+      transition: transform 0.16s ease, border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease, color 0.16s ease;
+      white-space: nowrap;
+    }
+
+    .primary {
+      border-color: rgba(111, 240, 174, 0.55);
+      background: linear-gradient(135deg, var(--accent) 0%, #34c788 100%);
+      color: #052214;
+      font-weight: 700;
+      box-shadow: 0 6px 20px rgba(79, 227, 150, 0.22);
+    }
+
+    html[data-theme="daylight"] .primary {
+      color: #ffffff;
+    }
+
+    .primary:hover:not(:disabled) {
+      transform: translateY(-1px);
+      box-shadow: 0 10px 26px rgba(79, 227, 150, 0.32);
+      filter: brightness(1.05);
+    }
+
+    .secondary:hover:not(:disabled), .ghost-icon:hover:not(:disabled) {
+      border-color: var(--border-strong);
+      background: var(--glass-pill-active);
+      transform: translateY(-1px);
+    }
+
+    .danger {
+      color: var(--danger);
+      border-color: rgba(255, 130, 130, 0.18);
+      background: rgba(255, 95, 95, 0.08);
+    }
+
+    .danger:hover:not(:disabled) {
+      border-color: var(--danger-border);
+      background: var(--danger-soft);
+      transform: translateY(-1px);
+    }
+
+    button:active:not(:disabled) {
+      transform: translateY(0);
+    }
+
+    button:disabled {
+      cursor: wait;
+      opacity: 0.72;
+    }
+
+    .primary.loading, .secondary.loading, .danger.loading {
+      min-width: 86px;
+    }
+
+    .primary.loading::before, .secondary.loading::before, .danger.loading::before {
+      content: "";
+      width: 11px;
+      height: 11px;
+      border: 2px solid currentColor;
+      border-top-color: transparent;
+      border-radius: 50%;
+      animation: verify-spin 0.7s linear infinite;
+    }
+
+    @keyframes verify-spin {
+      to { transform: rotate(360deg); }
+    }
+
+    .icon {
+      width: 15px;
+      height: 15px;
+      flex: none;
+    }
+
+    /* ---------- Brand Mark ---------- */
+    .brand-mark {
+      position: relative;
+      width: 44px;
+      height: 44px;
+      flex: none;
+      display: grid;
+      place-items: center;
+      border-radius: 14px;
+      background: linear-gradient(145deg, #1d5742 0%, #0d2b22 100%);
+      border: 1px solid rgba(99, 240, 170, 0.42);
+      box-shadow:
+        inset 0 1px 1px rgba(255, 255, 255, 0.22),
+        0 8px 24px rgba(58, 212, 138, 0.24);
+      color: #69f0ae;
+    }
+
+    .brand-mark svg {
+      width: 22px;
+      height: 22px;
+      filter: drop-shadow(0 2px 6px rgba(105, 240, 174, 0.4));
+    }
+
+    /* ---------- Login View ---------- */
+    .login-shell {
+      min-height: 100dvh;
+      display: grid;
+      place-items: center;
+      padding: 24px;
+    }
+
+    .login-card {
+      width: min(420px, 100%);
+      padding: 32px;
+      border-radius: 22px;
+      background: var(--glass-elevated);
+      border: 1px solid var(--border-strong);
+      box-shadow: var(--specular), var(--shadow-modal);
+      backdrop-filter: blur(28px) saturate(150%);
+      -webkit-backdrop-filter: blur(28px) saturate(150%);
+    }
+
+    .login-brand {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      margin-bottom: 24px;
+    }
+
+    .login-brand h1 {
+      margin: 0;
+      font-size: 19px;
+      letter-spacing: 0.01em;
+    }
+
+    .login-brand p {
+      margin: 2px 0 0;
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .login-card h2 {
+      margin: 0 0 6px;
+      font-size: 20px;
+      font-weight: 650;
+    }
+
+    .login-desc {
+      margin: 0 0 22px;
+      color: var(--muted);
+      font-size: 13px;
+    }
+
+    .login-fields {
+      display: grid;
+      gap: 15px;
+    }
+
+    label {
+      display: grid;
+      gap: 6px;
+      color: var(--text-soft);
+      font-size: 12px;
+      font-weight: 500;
+    }
+
+    .login-submit {
+      width: 100%;
+      min-height: 42px;
+      margin-top: 22px;
+      font-size: 14px;
+    }
+
+    .login-notice {
+      min-height: 20px;
+      margin: 12px 0 0;
+      color: var(--danger);
+      font-size: 12px;
+    }
+
+    /* ---------- Top-Right Floating Controls ---------- */
+    .floating-bar {
+      position: fixed;
+      top: 20px;
+      right: 24px;
+      z-index: 20;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .circle-btn {
+      width: 40px;
+      height: 40px;
+      padding: 0;
+      border-radius: 50%;
+      border: 1px solid var(--border);
+      background: var(--glass-surface);
+      color: var(--text-soft);
+      box-shadow: var(--specular), 0 8px 20px rgba(0, 0, 0, 0.22);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      display: inline-grid;
+      place-items: center;
+      transition: transform 0.16s ease, border-color 0.16s ease, background 0.16s ease, color 0.16s ease;
+    }
+
+    .circle-btn:hover {
+      transform: translateY(-1px);
+      border-color: var(--border-strong);
+      background: var(--glass-surface-hover);
+      color: var(--text);
+    }
+
+    /* ---------- Main App Shell ---------- */
+    .shell {
+      width: min(1240px, calc(100% - 48px));
+      margin: 0 auto;
+      padding: 54px 0 92px;
+    }
+
+    /* Hero Header (Centered like reference) */
+    .hero {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      gap: 12px;
+      margin-bottom: 26px;
+    }
+
+    .hero-row {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 16px;
+    }
+
+    .hero-title-group {
+      display: flex;
+      align-items: center;
+      gap: 13px;
+    }
+
+    .hero-title-group h1 {
+      margin: 0;
+      font-size: 27px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      text-shadow: 0 2px 16px rgba(0, 0, 0, 0.28);
+    }
+
+    .hero-subtitle {
+      margin: 0;
+      color: var(--text-soft);
+      font-size: 13px;
+      opacity: 0.88;
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 8px;
+    }
+
+    .version-chip {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 9px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--glass-pill);
+      color: var(--muted);
+      font-size: 11px;
+      font-family: var(--font-mono);
+    }
+
+    /* Centered Search Bar */
+    .search-wrap {
+      width: min(640px, 100%);
+      margin: 0 auto 18px;
+    }
+
+    .search-pill {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 10px 6px 16px;
+      border-radius: 9999px;
+      background: var(--glass-surface);
+      border: 1px solid var(--border);
+      box-shadow: var(--specular), 0 12px 32px rgba(0, 0, 0, 0.24);
+      backdrop-filter: blur(22px) saturate(150%);
+      -webkit-backdrop-filter: blur(22px) saturate(150%);
+      transition: border-color 0.18s ease, box-shadow 0.18s ease, background 0.18s ease;
+    }
+
+    .search-pill:focus-within {
+      border-color: var(--accent-border);
+      background: var(--glass-surface-hover);
+      box-shadow: var(--specular), 0 14px 36px rgba(0, 0, 0, 0.3), 0 0 0 3px rgba(79, 227, 150, 0.12);
+    }
+
+    .search-leading-icon {
+      color: var(--muted);
+      flex: none;
+    }
+
+    .search-input {
+      flex: 1;
+      min-width: 0;
+      border: 0;
+      background: transparent;
+      padding: 7px 6px;
+      font-size: 14px;
+      color: var(--text);
+    }
+
+    .search-input:focus {
+      outline: none;
+    }
+
+    .search-kbd {
+      padding: 2px 7px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--glass-pill);
+      color: var(--muted);
+      font: 11px var(--font-mono);
+      user-select: none;
+    }
+
+    .search-btn {
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      border: 0;
+      background: transparent;
+      color: var(--muted);
+      display: inline-grid;
+      place-items: center;
+      transition: color 0.15s ease, background 0.15s ease;
+    }
+
+    .search-btn:hover {
+      color: var(--text);
+      background: var(--glass-pill);
+    }
+
+    /* Centered Category Pill Dock */
+    .filter-dock-wrap {
+      display: flex;
+      justify-content: center;
+      margin-bottom: 24px;
+    }
+
+    .filter-dock {
+      display: inline-flex;
+      align-items: center;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 4px;
+      padding: 5px;
+      border-radius: 16px;
+      background: var(--glass-surface);
+      border: 1px solid var(--border);
+      box-shadow: var(--specular), 0 10px 28px rgba(0, 0, 0, 0.22);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+    }
+
+    .filter-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 7px 14px;
+      border: 1px solid transparent;
+      border-radius: 11px;
+      background: transparent;
+      color: var(--text-soft);
+      font-size: 13px;
+      font-weight: 500;
+      transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+    }
+
+    .filter-tab:hover {
+      color: var(--text);
+      background: rgba(255, 255, 255, 0.05);
+    }
+
+    .filter-tab.active {
+      background: var(--glass-pill-active);
+      border-color: var(--border);
+      color: var(--text);
+      font-weight: 600;
+      box-shadow: var(--specular);
+    }
+
+    .tab-count {
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: var(--glass-pill);
+      color: var(--muted);
+      font-size: 11px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .filter-tab.active .tab-count {
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+
+    /* Section Header Bar (Full width rounded glass bar) */
+    .section-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      padding: 11px 16px;
+      margin-bottom: 18px;
+      border-radius: 16px;
+      background: var(--glass-surface);
+      border: 1px solid var(--border);
+      box-shadow: var(--specular), 0 10px 26px rgba(0, 0, 0, 0.18);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+    }
+
+    .section-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .section-title {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 650;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .section-hint {
+      color: var(--muted);
+      font-size: 12px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .section-right {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex: none;
+    }
+
+    .count-badge {
+      padding: 4px 11px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--glass-pill);
+      color: var(--text-soft);
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* ---------- Service Cards Grid ---------- */
+    #servers {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(350px, 1fr));
+      gap: 16px;
+      align-items: stretch;
+    }
+
+    .card {
+      position: relative;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 13px;
+      padding: 18px;
+      border-radius: 18px;
+      background: var(--glass-surface);
+      border: 1px solid var(--border);
+      box-shadow: var(--specular), var(--shadow-card);
+      backdrop-filter: blur(22px) saturate(150%);
+      -webkit-backdrop-filter: blur(22px) saturate(150%);
+      transition: transform 0.2s ease, border-color 0.2s ease, background 0.2s ease, box-shadow 0.2s ease;
+    }
+
+    .card:hover {
+      transform: translateY(-2px);
+      border-color: var(--border-strong);
+      background: var(--glass-surface-hover);
+      box-shadow: var(--specular), 0 18px 42px rgba(0, 0, 0, 0.34);
+    }
+
+    .card-head {
+      min-width: 0;
+      display: flex;
+      align-items: flex-start;
+      gap: 12px;
+    }
+
+    .service-avatar {
+      width: 42px;
+      height: 42px;
+      flex: none;
+      border-radius: 12px;
+      display: grid;
+      place-items: center;
+      font-weight: 700;
+      font-size: 15px;
+      color: #ffffff;
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25), 0 6px 16px rgba(0, 0, 0, 0.25);
+    }
+
+    .card-title-wrap {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .service-title-row {
+      min-width: 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .name {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 650;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .service-status {
+      flex: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      border: 1px solid var(--accent-border);
+      color: var(--accent);
+      font-size: 11px;
+      font-weight: 600;
+    }
+
+    .service-status::before {
+      content: "";
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--accent);
+      box-shadow: 0 0 8px var(--accent);
+    }
+
+    .service-status.offline {
+      background: var(--amber-soft);
+      border-color: rgba(245, 195, 100, 0.3);
+      color: var(--amber);
+    }
+
+    .service-status.offline::before {
+      background: var(--amber);
+      box-shadow: none;
+    }
+
+    .card-badges {
+      display: flex;
+      align-items: center;
+      flex-wrap: nowrap;
+      overflow: hidden;
+      gap: 6px;
+      margin-top: 5px;
+    }
+
+    .meta-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 7px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--glass-pill);
+      color: var(--muted);
+      font-size: 11px;
+      font-family: var(--font-mono);
+      white-space: nowrap;
+      flex: none;
+    }
+
+    .meta-pill.runtime-npx {
+      color: #7ee7b3;
+      border-color: rgba(126, 231, 179, 0.25);
+    }
+
+    .meta-pill.runtime-uvx {
+      color: #8cc4ff;
+      border-color: rgba(140, 196, 255, 0.25);
+    }
+
+    html[data-theme="daylight"] .meta-pill.runtime-npx {
+      color: #0b824d;
+    }
+
+    html[data-theme="daylight"] .meta-pill.runtime-uvx {
+      color: #1c62b5;
+    }
+
+    /* Package & Version Panel */
+    .version-panel {
+      min-width: 0;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 4px;
+      padding: 10px 12px;
+      border-radius: 12px;
+      background: var(--glass-input);
+      border: 1px solid var(--border);
+      font: 11.5px/1.45 var(--font-mono);
+    }
+
+    .version-line {
+      min-width: 0;
+      display: block;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .version-configured {
+      color: var(--text-soft);
+    }
+
+    .version-command {
+      color: var(--muted);
+    }
+
+    .version-actual {
+      color: var(--accent);
+    }
+
+    .version-actual.pending {
+      color: var(--muted);
+    }
+
+    .version-actual.failed {
+      color: var(--danger);
+    }
+
+    /* Endpoint Boxes */
+    .endpoints-group {
+      min-width: 0;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 9px;
+    }
+
+    .endpoint-block {
+      min-width: 0;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 5px;
+    }
+
+    .endpoint-head {
+      min-width: 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .endpoint-label {
+      color: var(--muted);
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.03em;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .endpoint-tools {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      flex: none;
+    }
+
+    .subtle-link-btn {
+      padding: 2px 7px;
+      border-radius: 7px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--muted);
+      font-size: 11px;
+      line-height: 1.4;
+      transition: color 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+    }
+
+    .subtle-link-btn:hover {
+      color: var(--text);
+      background: var(--glass-pill);
+      border-color: var(--border);
+    }
+
+    .endpoint {
+      min-width: 0;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .endpoint code {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      padding: 8px 10px;
+      border-radius: 10px;
+      background: var(--glass-input);
+      border: 1px solid var(--border);
+      color: var(--text-soft);
+      font: 11.5px/1.35 var(--font-mono);
+    }
+
+    .mini-btn {
+      flex: none;
+      min-height: 32px;
+      padding: 5px 10px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--glass-pill);
+      color: var(--text-soft);
+      font-size: 12px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+    }
+
+    .mini-btn:hover:not(:disabled) {
+      border-color: var(--border-strong);
+      background: var(--glass-pill-active);
+      color: var(--text);
+    }
+
+    .mini-btn.icon-only {
+      width: 32px;
+      padding: 0;
+    }
+
+    /* Card Footer & Controls */
+    .card-foot {
+      margin-top: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      padding-top: 10px;
+      border-top: 1px solid var(--border);
+    }
+
+    .card-meta-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+
+    .service-key {
+      font-family: var(--font-mono);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .card-controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .card-controls button {
+      min-height: 32px;
+      padding: 5px 10px;
+      font-size: 12px;
+      border-radius: 9px;
+      flex: 1 1 auto;
+    }
+
+    /* Tools Modal Panel */
+    .tools-filter-row {
+      margin-bottom: 12px;
+    }
+
+    .tool-panel {
+      padding: 14px;
+      border-radius: 14px;
+      background: var(--glass-input);
+      border: 1px solid var(--border);
+    }
+
+    .tool-panel[hidden] {
+      display: none;
+    }
+
+    .tool-panel-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+
+    .tool-panel h4 {
+      margin: 0;
+      color: var(--text);
+      font-size: 12.5px;
+      font-weight: 600;
+    }
+
+    .tool-list {
+      display: grid;
+      gap: 10px;
+      margin: 0;
+      padding: 0;
+      list-style: none;
+      max-height: 52dvh;
+      overflow-y: auto;
+      padding-right: 4px;
+    }
+
+    .tool-list li {
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+    }
+
+    .tool-list li:first-child {
+      padding-top: 0;
+      border-top: 0;
+    }
+
+    .tool-name {
+      display: block;
+      color: var(--accent);
+      font: 600 12px var(--font-mono);
+    }
+
+    .tool-description {
+      display: block;
+      margin-top: 3px;
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.45;
+    }
+
+    /* Empty State */
+    .empty {
+      grid-column: 1 / -1;
+      padding: 56px 24px;
+      border-radius: 20px;
+      background: var(--glass-surface);
+      border: 1px dashed var(--border-strong);
+      backdrop-filter: blur(18px);
+      text-align: center;
+      color: var(--muted);
+      display: grid;
+      place-items: center;
+      gap: 12px;
+    }
+
+    .empty strong {
+      color: var(--text);
+      font-size: 15px;
+    }
+
+    /* ---------- Toast Notification ---------- */
+    #notice {
+      position: fixed;
+      right: 24px;
+      bottom: 24px;
+      z-index: 60;
+      max-width: min(420px, calc(100% - 32px));
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin: 0;
+      padding: 11px 14px;
+      border-radius: 14px;
+      background: var(--glass-elevated);
+      border: 1px solid var(--accent-border);
+      color: var(--text);
+      box-shadow: var(--specular), 0 16px 40px rgba(0, 0, 0, 0.42);
+      backdrop-filter: blur(22px);
+      -webkit-backdrop-filter: blur(22px);
+      font-size: 13px;
+      animation: toast-in 0.2s ease;
+    }
+
+    #notice[hidden] {
+      display: none;
+    }
+
+    #notice.error {
+      border-color: var(--danger-border);
+      color: var(--danger);
+    }
+
+    .notice-text {
+      flex: 1;
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+
+    .notice-close {
+      border: 0;
+      background: transparent;
+      color: var(--muted);
+      padding: 2px 6px;
+      border-radius: 6px;
+      font-size: 16px;
+      line-height: 1;
+    }
+
+    .notice-close:hover {
+      color: var(--text);
+      background: var(--glass-pill);
+    }
+
+    @keyframes toast-in {
+      from {
+        opacity: 0;
+        transform: translateY(8px);
+      }
+      to {
+        opacity: 1;
+        transform: translateY(0);
+      }
+    }
+
+    /* ---------- Modals ---------- */
+    dialog {
+      width: min(660px, calc(100% - 24px));
+      padding: 0;
+      border: 1px solid var(--border-strong);
+      border-radius: 22px;
+      color: var(--text);
+      background: var(--glass-elevated);
+      box-shadow: var(--specular), var(--shadow-modal);
+      backdrop-filter: blur(30px) saturate(160%);
+      -webkit-backdrop-filter: blur(30px) saturate(160%);
+    }
+
+    dialog.compact-dialog {
+      width: min(460px, calc(100% - 24px));
+    }
+
+    dialog::backdrop {
+      background: rgba(4, 7, 12, 0.62);
+      backdrop-filter: blur(6px);
+    }
+
+    .dialog-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 20px 24px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .dialog-head h2 {
+      margin: 0;
+      font-size: 17px;
+      font-weight: 650;
+    }
+
+    .dialog-subtitle {
+      margin: 4px 0 0;
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .icon-close {
+      width: 32px;
+      height: 32px;
+      border: 1px solid transparent;
+      border-radius: 10px;
+      color: var(--muted);
+      background: transparent;
+      font-size: 20px;
+      line-height: 1;
+      display: grid;
+      place-items: center;
+    }
+
+    .icon-close:hover {
+      color: var(--text);
+      background: var(--glass-pill);
+      border-color: var(--border);
+    }
+
+    .dialog-body {
+      padding: 20px 24px 24px;
+    }
+
+    .import {
+      padding: 13px 14px;
+      margin-bottom: 18px;
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      background: var(--glass-input);
+    }
+
+    .import summary {
+      color: var(--text-soft);
+      font-weight: 550;
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .import-inner {
+      margin-top: 12px;
+      display: grid;
+      gap: 10px;
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 14px;
+    }
+
+    .full {
+      grid-column: 1 / -1;
+    }
+
+    textarea {
+      min-height: 88px;
+      resize: vertical;
+      font: 12.5px/1.5 var(--font-mono);
+    }
+
+    .field-hint {
+      color: var(--muted);
+      font-size: 11.5px;
+      line-height: 1.45;
+    }
+
+    .field-hint code {
+      display: inline;
+      padding: 1px 5px;
+      border-radius: 5px;
+      border: 1px solid var(--border);
+      background: var(--glass-pill);
+      color: var(--accent);
+      font: 11px var(--font-mono);
+    }
+
+    .switch {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      margin-top: 16px;
+      color: var(--text-soft);
+      font-size: 13px;
+      cursor: pointer;
+    }
+
+    .switch input {
+      width: auto;
+      accent-color: var(--accent);
+    }
+
+    .dialog-notice {
+      min-height: 20px;
+      margin: 14px 0 0;
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .dialog-notice.error {
+      color: var(--danger);
+    }
+
+    .dialog-notice.success {
+      color: var(--accent);
+    }
+
+    .actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 10px;
+      margin-top: 18px;
+    }
+
+    /* Appearance Dialog */
+    .preset-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 10px;
+      margin-top: 6px;
+    }
+
+    .preset-card {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 12px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--glass-pill);
+      text-align: left;
+      transition: border-color 0.15s ease, background 0.15s ease;
+    }
+
+    .preset-card.active {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+    }
+
+    .preset-swatch {
+      width: 26px;
+      height: 26px;
+      border-radius: 8px;
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      flex: none;
+    }
+
+    .range-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .range-row input[type="range"] {
+      padding: 0;
+      border: 0;
+      background: transparent;
+      accent-color: var(--accent);
+    }
+
+    .confirm-message {
+      margin: 0;
+      color: var(--text-soft);
+      line-height: 1.6;
+    }
+
+    .confirm-warning {
+      margin: 10px 0 0;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: var(--danger-soft);
+      border: 1px solid var(--danger-border);
+      color: var(--danger);
+      font-size: 12px;
+    }
+
+    /* ---------- Mobile Responsive ---------- */
+    @media (max-width: 640px) {
+      .floating-bar {
+        top: 12px;
+        right: 12px;
+      }
+
+      .shell {
+        width: calc(100% - 24px);
+        padding: 64px 0 76px;
+      }
+
+      .hero-title-group h1 {
+        font-size: 22px;
+      }
+
+      .search-kbd {
+        display: none;
+      }
+
+      .section-bar {
+        flex-direction: column;
+        align-items: stretch;
+        padding: 12px 14px;
+      }
+
+      .section-right {
+        justify-content: space-between;
+      }
+
+      #servers {
+        grid-template-columns: 1fr;
+      }
+
+      .card {
+        padding: 15px;
+      }
+
+      .endpoint code {
+        white-space: normal;
+        overflow-wrap: anywhere;
+        font-size: 12px;
+      }
+
+      .mini-btn, .card-controls button, .section-right button {
+        min-height: 44px;
+      }
+
+      .grid, .preset-grid {
+        grid-template-columns: 1fr;
+      }
+
+      .full {
+        grid-column: auto;
+      }
+
+      .login-card {
+        padding: 24px;
+      }
+
+      #notice {
+        right: 12px;
+        bottom: 12px;
+        max-width: calc(100% - 24px);
+      }
+    }
   </style>
 </head>
 <body>
+  <div class="backdrop" aria-hidden="true">
+    <div class="backdrop-art" id="backdrop-art"></div>
+    <svg class="backdrop-waves" viewBox="0 0 1440 900" preserveAspectRatio="none">
+      <path d="M0,560 C280,470 520,640 820,560 C1100,485 1270,565 1440,515 L1440,900 L0,900 Z" fill="rgba(255,255,255,0.06)"/>
+      <path d="M0,650 C340,720 680,570 1020,640 C1210,680 1340,635 1440,660 L1440,900 L0,900 Z" fill="rgba(0,0,0,0.16)"/>
+    </svg>
+    <div class="backdrop-scrim" id="backdrop-scrim"></div>
+  </div>
+
   <section class="login-shell" id="login-shell" aria-labelledby="login-title">
     <form class="login-card" id="login-form">
-      <div class="login-brand"><span class="brand-mark" aria-hidden="true"></span><div><h1>MCP 服务台</h1><p class="subtitle">远程 MCP 托管管理</p></div></div>
+      <div class="login-brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3l7 4v5c0 4.5-3 7.8-7 9-4-1.2-7-4.5-7-9V7l7-4z"/>
+            <path d="M9.5 12l1.8 1.8L15 10"/>
+          </svg>
+        </span>
+        <div>
+          <h1>MCP 服务台</h1>
+          <p>远程 MCP 托管与网关控制台</p>
+        </div>
+      </div>
       <h2 id="login-title">登录服务台</h2>
-      <p>使用现有 MCP 网关账号进入管理页面。</p>
+      <p class="login-desc">使用现有 MCP 网关账号进入管理页面。</p>
       <div class="login-fields">
-        <label><span>用户名</span><input id="login-username" name="username" autocomplete="username" required></label>
-        <label><span>密码</span><input id="login-password" name="password" type="password" autocomplete="current-password" required></label>
+        <label>
+          <span>用户名</span>
+          <input id="login-username" name="username" autocomplete="username" placeholder="请输入管理员账号" required>
+        </label>
+        <label>
+          <span>密码</span>
+          <input id="login-password" name="password" type="password" autocomplete="current-password" placeholder="请输入密码" required>
+        </label>
       </div>
       <button class="primary login-submit" id="login-submit" type="submit">登录</button>
       <p class="login-notice" id="login-notice" role="alert" aria-live="polite"></p>
     </form>
   </section>
 
-  <div class="shell" id="app-shell" hidden aria-hidden="true">
-    <header>
-      <div class="brand"><span class="brand-mark" aria-hidden="true"></span><div><h1>MCP 服务台</h1><p class="subtitle">把 npx / uvx MCP 托管为远程 Streamable HTTP / SSE · <span id="panel-version">面板构建版本 · 读取中</span></p></div></div>
-      <div class="header-actions"><button class="secondary" id="logout" type="button">退出</button><button class="primary" id="open-create" type="button">新建服务</button></div>
-    </header>
-    <main>
-      <section class="toolbar" aria-labelledby="server-title"><div><h2 id="server-title">已托管服务</h2><p class="hint">复制连接地址即可使用，无需额外请求头。</p></div><p class="connection-help">优先使用 Streamable HTTP；旧客户端可复制 SSE 兼容地址。</p></section>
-      <div id="servers" aria-live="polite"></div>
-      <p id="notice" role="status"></p>
-    </main>
-  </div>
-  <dialog id="server-dialog" aria-labelledby="dialog-title">
-    <div class="dialog-head"><div><h2 id="dialog-title">新增 MCP 服务</h2><p class="subtitle" id="dialog-subtitle">创建后会得到专属的远程 Streamable HTTP 和 SSE 地址。</p></div><button class="icon-close" type="button" id="close-dialog" aria-label="关闭">×</button></div>
-    <form id="server-form" novalidate>
-      <details class="import" id="import-section"><summary>导入配置</summary><label><span class="field-hint">粘贴标准 MCP JSON（可包含 mcpServers）</span><textarea id="import-json" placeholder='{"command":"npx","args":["-y","package-name"],"env":{}}'></textarea></label><div class="actions"><button class="secondary" type="button" id="apply-import">填入表单</button></div></details>
-      <div class="grid">
-        <label><span>显示名称</span><input id="name" required maxlength="80" placeholder="例如 GitHub"></label>
-        <label><span>运行时</span><select id="command"><option value="npx">npx（Node.js）</option><option value="uvx">uvx（Python）</option></select></label>
-        <label class="full"><span>参数</span><textarea id="args" required placeholder="每行一个参数，例如：\n-y\n@modelcontextprotocol/server-github"></textarea><span class="field-hint">npx 的 <code>-y</code> 可写可不写，系统会自动补齐。</span></label>
-        <label class="full"><span>环境变量（可选）</span><textarea id="env" placeholder="API_KEY=...&#10;BASE_URL=https://api.example.com"></textarea><span class="field-hint" id="env-hint">KEY=value，每行一个；也兼容 JSON 对象。编辑时会回显完整配置，保存时以表单内容为准。</span></label>
+  <div id="app-shell" hidden aria-hidden="true">
+    <div class="floating-bar" aria-label="快捷控制">
+      <button class="circle-btn" id="open-appearance" type="button" title="外观与壁纸设置" aria-label="外观与壁纸设置">
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="3" width="18" height="18" rx="4"/>
+          <circle cx="8.5" cy="8.5" r="1.5"/>
+          <path d="M21 15l-5-5L5 21"/>
+        </svg>
+      </button>
+      <button class="circle-btn" id="toggle-theme" type="button" title="切换明暗主题" aria-label="切换明暗主题">
+        <svg class="icon" id="theme-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="4"/>
+          <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
+        </svg>
+      </button>
+      <button class="circle-btn" id="logout" type="button" title="退出登录" aria-label="退出登录">
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/>
+          <polyline points="16 17 21 12 16 7"/>
+          <line x1="21" y1="12" x2="9" y2="12"/>
+        </svg>
+      </button>
+    </div>
+
+    <div class="shell">
+      <header class="hero">
+        <div class="hero-row">
+          <div class="hero-title-group">
+            <span class="brand-mark" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 3l7 4v5c0 4.5-3 7.8-7 9-4-1.2-7-4.5-7-9V7l7-4z"/>
+                <path d="M9.5 12l1.8 1.8L15 10"/>
+              </svg>
+            </span>
+            <h1>MCP 服务台</h1>
+          </div>
+        </div>
+        <p class="hero-subtitle">
+          <span>把 npx / uvx MCP 托管为远程 Streamable HTTP / SSE · 一键接入 · 隔离运行</span>
+          <span class="version-chip" id="panel-version">面板版本 · 读取中</span>
+        </p>
+      </header>
+
+      <div class="search-wrap">
+        <div class="search-pill" role="search">
+          <svg class="icon search-leading-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="7"/>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+          </svg>
+          <input
+            class="search-input"
+            id="search-input"
+            type="search"
+            placeholder="输入服务名称、包名、命令或标识检索..."
+            aria-label="搜索已托管服务"
+          >
+          <span class="search-kbd" aria-hidden="true">/</span>
+          <button class="search-btn" id="clear-search" type="button" title="清空搜索" aria-label="清空搜索" hidden>
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+              <line x1="18" y1="6" x2="6" y2="18"/>
+              <line x1="6" y1="6" x2="18" y2="18"/>
+            </svg>
+          </button>
+        </div>
       </div>
-      <label class="switch"><input id="stateful" type="checkbox" checked><span>保持 MCP 会话（推荐）</span></label>
+
+      <nav class="filter-dock-wrap" aria-label="服务状态分类">
+        <div class="filter-dock" id="filter-tabs" role="tablist">
+          <button class="filter-tab active" type="button" role="tab" aria-selected="true" data-filter="all">
+            <span>全部</span>
+            <span class="tab-count" id="count-all">0</span>
+          </button>
+          <button class="filter-tab" type="button" role="tab" aria-selected="false" data-filter="running">
+            <span>运行中</span>
+            <span class="tab-count" id="count-running">0</span>
+          </button>
+          <button class="filter-tab" type="button" role="tab" aria-selected="false" data-filter="offline">
+            <span>待检查</span>
+            <span class="tab-count" id="count-offline">0</span>
+          </button>
+          <button class="filter-tab" type="button" role="tab" aria-selected="false" data-filter="stateful">
+            <span>保持会话</span>
+            <span class="tab-count" id="count-stateful">0</span>
+          </button>
+        </div>
+      </nav>
+
+      <main>
+        <section class="section-bar" aria-labelledby="server-title">
+          <div class="section-left">
+            <h2 class="section-title" id="server-title">已托管服务</h2>
+            <span class="section-hint">优先使用 Streamable HTTP，旧客户端可复制 SSE 兼容地址</span>
+          </div>
+          <div class="section-right">
+            <span class="count-badge" id="visible-count">0 个</span>
+            <button class="primary" id="open-create" type="button">
+              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
+                <line x1="12" y1="5" x2="12" y2="19"/>
+                <line x1="5" y1="12" x2="19" y2="12"/>
+              </svg>
+              <span>新建服务</span>
+            </button>
+          </div>
+        </section>
+
+        <div id="servers" aria-live="polite"></div>
+      </main>
+    </div>
+  </div>
+
+  <div id="notice" role="status" aria-live="polite" hidden>
+    <span class="notice-text" id="notice-text"></span>
+    <button class="notice-close" id="notice-close" type="button" aria-label="关闭提示">×</button>
+  </div>
+
+  <dialog id="server-dialog" aria-labelledby="dialog-title">
+    <div class="dialog-head">
+      <div>
+        <h2 id="dialog-title">新增 MCP 服务</h2>
+        <p class="dialog-subtitle" id="dialog-subtitle">创建后会得到专属的远程 Streamable HTTP 和 SSE 地址。</p>
+      </div>
+      <button class="icon-close" type="button" id="close-dialog" aria-label="关闭">×</button>
+    </div>
+    <form class="dialog-body" id="server-form" novalidate>
+      <details class="import" id="import-section">
+        <summary>导入配置（支持标准 MCP JSON）</summary>
+        <div class="import-inner">
+          <label>
+            <span class="field-hint">粘贴标准 MCP JSON（支持直接粘贴或包含 <code>mcpServers</code>）</span>
+            <textarea id="import-json" placeholder='{"command":"npx","args":["-y","package-name"],"env":{}}'></textarea>
+          </label>
+          <div class="actions" style="margin-top:0;">
+            <button class="secondary" type="button" id="apply-import">填入表单</button>
+          </div>
+        </div>
+      </details>
+
+      <div class="grid">
+        <label>
+          <span>显示名称</span>
+          <input id="name" required maxlength="80" placeholder="例如 GitHub">
+        </label>
+        <label>
+          <span>运行时</span>
+          <select id="command">
+            <option value="npx">npx（Node.js）</option>
+            <option value="uvx">uvx（Python）</option>
+          </select>
+        </label>
+        <label class="full">
+          <span>参数</span>
+          <textarea id="args" required placeholder="每行一个参数，例如：&#10;-y&#10;@modelcontextprotocol/server-github"></textarea>
+          <span class="field-hint">npx 的 <code>-y</code> 可写可不写，系统会自动补齐。</span>
+        </label>
+        <label class="full">
+          <span>环境变量（可选）</span>
+          <textarea id="env" placeholder="API_KEY=...&#10;BASE_URL=https://api.example.com"></textarea>
+          <span class="field-hint" id="env-hint">KEY=value，每行一个；也兼容 JSON 对象。编辑时会回显完整配置，保存时以表单内容为准。</span>
+        </label>
+      </div>
+
+      <label class="switch">
+        <input id="stateful" type="checkbox" checked>
+        <span>保持 MCP 会话（推荐）</span>
+      </label>
+
       <p class="dialog-notice" id="form-notice" role="status" aria-live="polite"></p>
-      <div class="actions"><button class="secondary" type="button" id="cancel">取消</button><button class="primary" id="save-server" type="submit">创建并启动</button></div>
+      <div class="actions">
+        <button class="secondary" type="button" id="cancel">取消</button>
+        <button class="primary" id="save-server" type="submit">创建并启动</button>
+      </div>
     </form>
   </dialog>
+
+  <dialog id="tools-dialog" aria-labelledby="tools-dialog-title">
+    <div class="dialog-head">
+      <div>
+        <h2 id="tools-dialog-title">MCP 工具列表</h2>
+        <p class="dialog-subtitle" id="tools-dialog-subtitle"></p>
+      </div>
+      <button class="icon-close" type="button" id="tools-close" aria-label="关闭">×</button>
+    </div>
+    <div class="dialog-body">
+      <div class="tools-filter-row">
+        <input id="tools-search" type="search" placeholder="搜索工具名称或功能描述..." aria-label="过滤工具列表">
+      </div>
+      <section class="tool-panel" id="tools-modal-panel" aria-live="polite"></section>
+      <div class="actions">
+        <button class="secondary" type="button" id="tools-refresh">重新验证</button>
+        <button class="primary" type="button" id="tools-done">关闭</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog class="compact-dialog" id="confirm-dialog" aria-labelledby="confirm-title">
+    <div class="dialog-head">
+      <div>
+        <h2 id="confirm-title">确认操作</h2>
+        <p class="dialog-subtitle" id="confirm-subtitle"></p>
+      </div>
+      <button class="icon-close" type="button" id="confirm-close" aria-label="关闭">×</button>
+    </div>
+    <div class="dialog-body">
+      <p class="confirm-message" id="confirm-message"></p>
+      <p class="confirm-warning" id="confirm-warning" hidden></p>
+      <div class="actions">
+        <button class="secondary" type="button" id="confirm-cancel">取消</button>
+        <button class="danger" type="button" id="confirm-ok">确认</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog class="compact-dialog" id="appearance-dialog" aria-labelledby="appearance-title">
+    <div class="dialog-head">
+      <div>
+        <h2 id="appearance-title">外观与壁纸</h2>
+        <p class="dialog-subtitle">自定义控制台氛围主题与背景质感，配置保存在本地浏览器。</p>
+      </div>
+      <button class="icon-close" type="button" id="appearance-close" aria-label="关闭">×</button>
+    </div>
+    <div class="dialog-body">
+      <div class="grid">
+        <div class="full">
+          <label><span>氛围主题预设</span></label>
+          <div class="preset-grid" id="theme-presets">
+            <button class="preset-card" type="button" data-theme-choice="twilight">
+              <span class="preset-swatch" style="background:linear-gradient(135deg,#3d4152,#c48676);"></span>
+              <span>暮色海湾</span>
+            </button>
+            <button class="preset-card" type="button" data-theme-choice="aurora">
+              <span class="preset-swatch" style="background:linear-gradient(135deg,#102420,#4fe396);"></span>
+              <span>极光深林</span>
+            </button>
+            <button class="preset-card" type="button" data-theme-choice="midnight">
+              <span class="preset-swatch" style="background:linear-gradient(135deg,#161b2e,#7c62e0);"></span>
+              <span>午夜星云</span>
+            </button>
+            <button class="preset-card" type="button" data-theme-choice="daylight">
+              <span class="preset-swatch" style="background:linear-gradient(135deg,#dce6f2,#91e8c3);"></span>
+              <span>晴空磨砂</span>
+            </button>
+          </div>
+        </div>
+        <label class="full">
+          <span>自定义背景壁纸 URL（可选）</span>
+          <input id="wallpaper-url" type="url" placeholder="https://example.com/wallpaper.jpg">
+        </label>
+        <label class="full">
+          <span>或选择本地图片（保存在本地）</span>
+          <input id="wallpaper-file" type="file" accept="image/*">
+        </label>
+        <label class="full">
+          <span>背景遮罩暗度（<span id="dim-value">26%</span>）</span>
+          <div class="range-row">
+            <input id="dim-range" type="range" min="10" max="80" value="26">
+          </div>
+        </label>
+        <label class="full">
+          <span>背景模糊度（<span id="blur-value">0px</span>）</span>
+          <div class="range-row">
+            <input id="blur-range" type="range" min="0" max="24" value="0">
+          </div>
+        </label>
+      </div>
+      <div class="actions">
+        <button class="secondary" type="button" id="reset-appearance">恢复默认</button>
+        <button class="primary" type="button" id="save-appearance">应用设置</button>
+      </div>
+    </div>
+  </dialog>
+
   <script>
     const $ = (id) => document.getElementById(id);
-    const dialog = $('server-dialog'), notice = $('notice'), servers = $('servers'), panelVersion = $('panel-version'), formNotice = $('form-notice');
-    const loginShell = $('login-shell'), appShell = $('app-shell'), loginNotice = $('login-notice');
+
+    const dialog = $('server-dialog');
+    const toolsDialog = $('tools-dialog');
+    const toolsModalPanel = $('tools-modal-panel');
+    const toolsSearchInput = $('tools-search');
+    const confirmDialog = $('confirm-dialog');
+    const appearanceDialog = $('appearance-dialog');
+    const notice = $('notice');
+    const noticeText = $('notice-text');
+    const servers = $('servers');
+    const panelVersion = $('panel-version');
+    const formNotice = $('form-notice');
+    const loginShell = $('login-shell');
+    const appShell = $('app-shell');
+    const loginNotice = $('login-notice');
+    const searchInput = $('search-input');
+    const clearSearchBtn = $('clear-search');
+
+    const STORAGE_KEY = 'mcp-panel-appearance-v2';
+    const AVATAR_GRADIENTS = [
+      'linear-gradient(135deg, #27b57d, #136f52)',
+      'linear-gradient(135deg, #3b82f6, #1d4ed8)',
+      'linear-gradient(135deg, #8b5cf6, #5b21b6)',
+      'linear-gradient(135deg, #ec4899, #9d174d)',
+      'linear-gradient(135deg, #f59e0b, #b45309)',
+      'linear-gradient(135deg, #06b6d4, #0e7490)',
+    ];
+
+    let allItems = [];
+    let activeFilter = 'all';
     let editing = null;
-    const setNotice = (text = '', error = false) => { notice.textContent = text; notice.classList.toggle('error', error); };
-    const setFormNotice = (text = '', error = false) => { formNotice.textContent = text; formNotice.classList.toggle('error', error); };
-    const setLoginNotice = (text = '') => { loginNotice.textContent = text; };
-    const openCreate = () => {
-      editing = null; $('server-form').reset(); $('import-json').value = ''; $('import-section').hidden = false; $('dialog-title').textContent = '新增 MCP 服务'; $('dialog-subtitle').textContent = '创建后会得到专属的远程 Streamable HTTP 地址。'; $('env-hint').textContent = 'KEY=value，每行一个；也兼容 JSON 对象。创建时会写入全部表单内容。'; $('save-server').textContent = '创建并启动'; setFormNotice('填写必填项后点击“创建并启动”，点击回执和错误会显示在这里。'); dialog.showModal(); $('name').focus();
+    let activeToolsItem = null;
+    let activeToolsList = [];
+    let activeToolsTrigger = null;
+    let noticeTimer = null;
+    let confirmResolver = null;
+    const verifyResults = new Map();
+    const revealedKeys = new Set();
+
+    // ---------- Appearance ----------
+    const defaultAppearance = { theme: 'twilight', wallpaper: '', dim: 26, blur: 0 };
+    let appearance = { ...defaultAppearance };
+
+    const loadAppearance = () => {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (raw) appearance = { ...defaultAppearance, ...JSON.parse(raw) };
+      } catch (_) {}
+      applyAppearance();
     };
-    const openEdit = (item) => {
-      editing = item; $('server-form').reset(); $('name').value = item.name; $('command').value = item.runtime; $('args').value = item.arguments.join('\n'); $('stateful').checked = item.stateful; $('env').value = Object.entries(item.environment || {}).map(([key, value]) => `${key}=${value}`).join('\n'); $('import-section').hidden = true; $('dialog-title').textContent = '编辑 MCP 服务'; $('dialog-subtitle').textContent = '地址保持不变；新配置验证成功后才会切换。'; $('env-hint').textContent = 'KEY=value，每行一个；完整配置已回显，保存时以表单内容为准。'; $('save-server').textContent = '验证并更新'; setFormNotice('修改后点击“验证并更新”，点击回执和错误会显示在这里。'); dialog.showModal(); $('name').focus();
+
+    const isSafeWallpaper = (value) => {
+      if (!value) return false;
+      return /^https?:\/\//i.test(value) || /^data:image\/[a-z0-9.+-]+;base64,/i.test(value);
     };
-    const showLogin = () => { if (dialog.open) dialog.close(); appShell.hidden = true; appShell.setAttribute('aria-hidden', 'true'); loginShell.hidden = false; $('login-password').value = ''; setLoginNotice(); $('login-username').focus(); };
-    const showPanel = () => { loginShell.hidden = true; appShell.hidden = false; appShell.setAttribute('aria-hidden', 'false'); };
-    const escapeText = (value) => String(value || '');
-    const setActualVersion = (item, serverInfo, failed = false) => { const node = $(`version-${item.slug}`); if (!node) return; node.classList.remove('pending'); if (failed) { node.textContent = '实际服务版本 · 验证失败'; return; } if (serverInfo && serverInfo.version) { node.textContent = `实际服务版本 · ${serverInfo.name || item.name}@${serverInfo.version}`; return; } node.textContent = '实际服务版本 · MCP 未声明版本'; };
-    const renderToolList = (panel, item, tools) => { panel.replaceChildren(); const title = document.createElement('h4'); title.textContent = `${item.name} 的工具（${tools.length}）`; panel.append(title); if (!tools.length) { const empty = document.createElement('span'); empty.className = 'tool-description'; empty.textContent = '此服务未声明工具。'; panel.append(empty); return; } const list = document.createElement('ul'); list.className = 'tool-list'; for (const tool of tools) { const row = document.createElement('li'); const toolName = document.createElement('span'); toolName.className = 'tool-name'; toolName.textContent = tool.name; row.append(toolName); if (tool.description) { const description = document.createElement('span'); description.className = 'tool-description'; description.textContent = tool.description; row.append(description); } list.append(row); } panel.append(list); };
-    const request = async (url, options = {}) => {
-      const response = await fetch(url, {...options, credentials:'same-origin'});
-      const body = response.status === 204 ? null : await response.json().catch(() => ({}));
-      if (!response.ok) { const error = new Error(body.detail || '请求失败'); if (response.status === 401) { error.unauthenticated = true; showLogin(); } throw error; }
-      return body;
-    };
-    const copyText = async (value, label) => { try { await navigator.clipboard.writeText(value); setNotice(`已复制${label}。`); } catch (_) { const code = document.createElement('textarea'); code.value = value; code.setAttribute('readonly', ''); code.style.position = 'fixed'; code.style.opacity = '0'; document.body.append(code); code.select(); const copied = document.execCommand('copy'); code.remove(); setNotice(copied ? `已复制${label}。` : '浏览器不支持自动复制，请手动选中地址复制。', !copied); } };
-    const render = (items) => {
-      servers.replaceChildren();
-      if (!items.length) { const empty = document.createElement('div'); empty.className = 'empty'; empty.textContent = '还没有服务。点击“新增服务”，粘贴你现有的 npx 或 uvx MCP 配置即可。'; servers.append(empty); return; }
-      for (const item of items) {
-        const card = document.createElement('article'); card.className = 'card';
-        const head = document.createElement('div'); head.className = 'card-head';
-        const title = document.createElement('div'); const titleRow = document.createElement('div'); titleRow.className = 'service-title-row'; const name = document.createElement('h3'); name.className = 'name'; name.textContent = escapeText(item.name); const status = document.createElement('span'); const isRunning = item.status === 'running'; status.className = `service-status${isRunning ? '' : ' offline'}`; status.textContent = isRunning ? '运行中' : '待检查'; titleRow.append(name, status); title.append(titleRow);
-        head.append(title);
-        const versionPanel = document.createElement('div'); versionPanel.className = 'version-panel'; const configuredPackage = document.createElement('span'); configuredPackage.className = 'version-line version-configured'; configuredPackage.textContent = `配置包 · ${item.configured_package || '未识别'}`; const configuredCommand = document.createElement('span'); configuredCommand.className = 'version-line version-command'; configuredCommand.textContent = `配置命令 · ${item.configured_command || `${item.runtime} ${item.arguments.join(' ')}`}`; const actualVersion = document.createElement('span'); actualVersion.className = 'version-line version-actual pending'; actualVersion.id = `version-${item.slug}`; actualVersion.textContent = '实际服务版本 · 验证中…'; versionPanel.append(configuredPackage, configuredCommand, actualVersion);
-        const endpointLabel = document.createElement('span'); endpointLabel.className = 'endpoint-label'; endpointLabel.textContent = 'Streamable HTTP 地址';
-        const endpoint = document.createElement('div'); endpoint.className = 'endpoint'; const code = document.createElement('code'); code.textContent = item.endpoint; const copy = document.createElement('button'); copy.className = 'secondary copy'; copy.type = 'button'; copy.textContent = '复制'; copy.setAttribute('aria-label', `复制 ${item.name} 的连接地址`); copy.onclick = () => copyText(item.endpoint, '远程 MCP 地址'); endpoint.append(code, copy);
-        const sseEndpointLabel = document.createElement('span'); sseEndpointLabel.className = 'endpoint-label'; sseEndpointLabel.textContent = 'SSE 兼容地址';
-        const sseEndpoint = document.createElement('div'); sseEndpoint.className = 'endpoint'; const sseCode = document.createElement('code'); sseCode.textContent = item.sse_endpoint; const sseCopy = document.createElement('button'); sseCopy.className = 'secondary copy'; sseCopy.type = 'button'; sseCopy.textContent = '复制'; sseCopy.setAttribute('aria-label', `复制 ${item.name} 的 SSE 兼容地址`); sseCopy.onclick = () => copyText(item.sse_endpoint, 'SSE 兼容地址'); sseEndpoint.append(sseCode, sseCopy);
-        const foot = document.createElement('div'); foot.className = 'card-foot';
-        const sub = document.createElement('span'); sub.className = 'service-key'; sub.textContent = `服务标识 · ${item.slug}`;
-        const controls = document.createElement('div'); controls.className = 'card-controls';
-        const verify = document.createElement('button'); verify.className = 'secondary'; verify.type = 'button'; verify.textContent = '验证'; verify.onclick = async () => { const label = verify.textContent; verify.disabled = true; verify.setAttribute('aria-busy', 'true'); verify.classList.add('loading'); verify.textContent = '验证中'; setNotice(`正在验证 ${item.name} 的 MCP 工具…`); try { const checked = await request(`api/servers/${item.slug}/verify`, {method:'POST'}); setActualVersion(item, checked.server_info); setNotice(`${item.name} 已验证：发现 ${checked.tool_count} 个工具。`); } catch (error) { setActualVersion(item, null, true); if (!error.unauthenticated) setNotice(error.message, true); } finally { verify.disabled = false; verify.removeAttribute('aria-busy'); verify.classList.remove('loading'); verify.textContent = label; } };
-        const toolPanel = document.createElement('section'); toolPanel.className = 'tool-panel'; toolPanel.id = `tools-${item.slug}`; toolPanel.hidden = true; toolPanel.setAttribute('aria-live', 'polite');
-        const showTools = document.createElement('button'); showTools.className = 'secondary'; showTools.type = 'button'; showTools.textContent = '工具'; showTools.setAttribute('aria-controls', toolPanel.id); showTools.setAttribute('aria-expanded', 'false'); showTools.onclick = async () => { if (!toolPanel.hidden) { toolPanel.hidden = true; showTools.textContent = '工具'; showTools.setAttribute('aria-expanded', 'false'); return; } showTools.disabled = true; showTools.setAttribute('aria-busy', 'true'); showTools.classList.add('loading'); showTools.textContent = '读取中'; toolPanel.hidden = false; toolPanel.textContent = `正在读取 ${item.name} 的工具…`; showTools.setAttribute('aria-expanded', 'true'); try { const checked = await request(`api/servers/${item.slug}/verify`, {method:'POST'}); renderToolList(toolPanel, item, checked.tools || []); showTools.textContent = '收起'; setNotice(`${item.name} 的工具列表已读取。`); } catch (error) { toolPanel.hidden = true; showTools.textContent = '工具'; showTools.setAttribute('aria-expanded', 'false'); if (!error.unauthenticated) setNotice(error.message, true); } finally { showTools.disabled = false; showTools.removeAttribute('aria-busy'); showTools.classList.remove('loading'); } };
-        const edit = document.createElement('button'); edit.className = 'secondary'; edit.type = 'button'; edit.textContent = '编辑'; edit.onclick = () => openEdit(item);
-        const rotate = document.createElement('button'); rotate.className = 'secondary'; rotate.type = 'button'; rotate.textContent = '轮换密钥'; rotate.onclick = async () => { if (!confirm(`轮换“${item.name}”的访问密钥？旧地址会立即失效。`)) return; rotate.disabled = true; try { const updated = await request(`api/servers/${item.slug}/rotate-key`, {method:'POST'}); setNotice('访问密钥已轮换，请复制新地址。'); await load(); } catch (error) { if (!error.unauthenticated) setNotice(error.message, true); } finally { rotate.disabled = false; } };
-        const del = document.createElement('button'); del.className = 'danger'; del.type = 'button'; del.textContent = '删除'; del.onclick = async () => { if (!confirm(`删除“${item.name}”及其运行容器？`)) return; del.disabled = true; try { await request(`api/servers/${item.slug}`, {method:'DELETE'}); setNotice('已删除服务。'); await load(); } catch (error) { if (!error.unauthenticated) setNotice(error.message, true); } finally { del.disabled = false; } };
-        controls.append(verify, showTools, edit, rotate, del);
-        foot.append(sub, controls);
-        card.append(head, versionPanel, endpointLabel, endpoint, sseEndpointLabel, sseEndpoint, foot, toolPanel); servers.append(card);
+
+    const applyAppearance = () => {
+      document.documentElement.setAttribute('data-theme', appearance.theme || 'twilight');
+      document.documentElement.style.setProperty('--dim-opacity', String((appearance.dim ?? 44) / 100));
+      document.documentElement.style.setProperty('--backdrop-blur', `${appearance.blur ?? 0}px`);
+
+      const art = $('backdrop-art');
+      if (isSafeWallpaper(appearance.wallpaper)) {
+        art.style.backgroundImage = `url("${appearance.wallpaper.replace(/"/g, '%22')}")`;
+      } else {
+        art.style.backgroundImage = '';
+      }
+
+      document.querySelectorAll('#theme-presets .preset-card').forEach((card) => {
+        card.classList.toggle('active', card.dataset.themeChoice === appearance.theme);
+      });
+      $('dim-range').value = String(appearance.dim ?? 44);
+      $('dim-value').textContent = `${appearance.dim ?? 44}%`;
+      $('blur-range').value = String(appearance.blur ?? 0);
+      $('blur-value').textContent = `${appearance.blur ?? 0}px`;
+      if (!String(appearance.wallpaper || '').startsWith('data:')) {
+        $('wallpaper-url').value = appearance.wallpaper || '';
+      } else {
+        $('wallpaper-url').value = '';
+      }
+
+      const icon = $('theme-icon');
+      if (appearance.theme === 'daylight') {
+        icon.innerHTML = '<path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"/>';
+      } else {
+        icon.innerHTML = '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>';
       }
     };
-    const refreshVersions = async (items) => { await Promise.all(items.map(async (item) => { try { const checked = await request(`api/servers/${item.slug}/verify`, {method:'POST'}); setActualVersion(item, checked.server_info); } catch (error) { setActualVersion(item, null, true); } })); };
-    const checkSession = async () => { try { await request('api/auth/session'); return true; } catch (error) { if (error.unauthenticated) showLogin(); return false; } };
-    const load = async () => { if (!(await checkSession())) return; try { const [meta, data] = await Promise.all([request('api/meta'), request('api/servers')]); showPanel(); panelVersion.textContent = `面板构建版本 · ${meta.version}`; render(data); refreshVersions(data); } catch (error) { if (!error.unauthenticated) setNotice(error.message, true); } };
-    document.addEventListener('visibilitychange', () => { if (!document.hidden && loginShell.hidden) checkSession(); });
-    const closeDialog = () => { dialog.close(); editing = null; setFormNotice(); };
-    $('login-form').onsubmit = async (event) => { event.preventDefault(); const submit = $('login-submit'); submit.disabled = true; setLoginNotice(); try { await request('api/auth/login', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({username:$('login-username').value, password:$('login-password').value})}); await load(); } catch (error) { setLoginNotice(error.message); } finally { submit.disabled = false; } };
-    $('logout').onclick = async () => { try { await request('api/auth/logout', {method:'POST'}); } catch (_) {} showLogin(); };
+
+    const saveAppearance = () => {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(appearance));
+      } catch (_) {
+        setNotice('壁纸图片过大，无法持久保存到浏览器缓存，刷新后将还原。', true);
+      }
+      applyAppearance();
+    };
+
+    // ---------- Notifications ----------
+    const hideNotice = () => {
+      clearTimeout(noticeTimer);
+      notice.hidden = true;
+      noticeText.textContent = '';
+    };
+
+    const setNotice = (text = '', error = false) => {
+      clearTimeout(noticeTimer);
+      if (!text) {
+        hideNotice();
+        return;
+      }
+      noticeText.textContent = text;
+      notice.classList.toggle('error', error);
+      notice.hidden = false;
+      noticeTimer = setTimeout(hideNotice, error ? 6500 : 4000);
+    };
+
+    notice.addEventListener('mouseenter', () => clearTimeout(noticeTimer));
+    notice.addEventListener('mouseleave', () => {
+      if (!notice.hidden) {
+        noticeTimer = setTimeout(hideNotice, notice.classList.contains('error') ? 4500 : 2800);
+      }
+    });
+    $('notice-close').onclick = hideNotice;
+
+    const setFormNotice = (text = '', status = '') => {
+      formNotice.textContent = text;
+      formNotice.className = `dialog-notice${status ? ` ${status}` : ''}`;
+    };
+
+    const setLoginNotice = (text = '') => {
+      loginNotice.textContent = text;
+    };
+
+    // ---------- Custom Confirm Modal ----------
+    const openConfirm = ({ title, subtitle, message, warning = '', confirmLabel = '确认', danger = true }) =>
+      new Promise((resolve) => {
+        confirmResolver = resolve;
+        $('confirm-title').textContent = title;
+        $('confirm-subtitle').textContent = subtitle || '';
+        $('confirm-message').textContent = message;
+        const warnEl = $('confirm-warning');
+        warnEl.textContent = warning;
+        warnEl.hidden = !warning;
+        const okBtn = $('confirm-ok');
+        okBtn.textContent = confirmLabel;
+        okBtn.className = danger ? 'danger' : 'primary';
+        confirmDialog.showModal();
+      });
+
+    const closeConfirm = (result) => {
+      if (confirmDialog.open) confirmDialog.close();
+      if (confirmResolver) {
+        const resolve = confirmResolver;
+        confirmResolver = null;
+        resolve(result);
+      }
+    };
+
+    $('confirm-ok').onclick = () => closeConfirm(true);
+    $('confirm-cancel').onclick = () => closeConfirm(false);
+    $('confirm-close').onclick = () => closeConfirm(false);
+    confirmDialog.addEventListener('cancel', (event) => {
+      event.preventDefault();
+      closeConfirm(false);
+    });
+
+    // ---------- Helpers ----------
+    const escapeText = (value) => String(value || '');
+
+    const avatarGradient = (slug) => {
+      let hash = 0;
+      for (let i = 0; i < slug.length; i += 1) {
+        hash = ((hash << 5) - hash + slug.charCodeAt(i)) | 0;
+      }
+      return AVATAR_GRADIENTS[Math.abs(hash) % AVATAR_GRADIENTS.length];
+    };
+
+    const avatarInitials = (name) => {
+      const clean = String(name || 'M').trim();
+      return clean.slice(0, 2).toUpperCase();
+    };
+
+    const maskEndpointUrl = (rawUrl, revealed) => {
+      if (revealed) return rawUrl;
+      try {
+        const parsed = new URL(rawUrl);
+        const parts = parsed.pathname.split('/').filter(Boolean);
+        if (parts.length >= 3 && parts[1].length >= 12) {
+          parts[1] = '••••';
+          return `${parsed.origin}/${parts.join('/')}`;
+        }
+      } catch (_) {}
+      return rawUrl;
+    };
+
+    const copyText = async (value, label) => {
+      try {
+        await navigator.clipboard.writeText(value);
+        setNotice(`已复制${label}。`);
+      } catch (_) {
+        const code = document.createElement('textarea');
+        code.value = value;
+        code.setAttribute('readonly', '');
+        code.style.position = 'fixed';
+        code.style.opacity = '0';
+        document.body.append(code);
+        code.select();
+        const copied = document.execCommand('copy');
+        code.remove();
+        setNotice(copied ? `已复制${label}。` : '浏览器不支持自动复制，请手动选中地址复制。', !copied);
+      }
+    };
+
+    const request = async (url, options = {}) => {
+      const response = await fetch(url, { ...options, credentials: 'same-origin' });
+      const body = response.status === 204 ? null : await response.json().catch(() => ({}));
+      if (!response.ok) {
+        const error = new Error((body && body.detail) || '请求失败');
+        if (response.status === 401) {
+          error.unauthenticated = true;
+          showLogin();
+        }
+        throw error;
+      }
+      return body;
+    };
+
+    // ---------- View Transitions ----------
+    const openCreate = () => {
+      editing = null;
+      $('server-form').reset();
+      $('import-json').value = '';
+      $('import-section').hidden = false;
+      $('import-section').open = false;
+      $('dialog-title').textContent = '新增 MCP 服务';
+      $('dialog-subtitle').textContent = '创建后会得到专属的远程 Streamable HTTP 和 SSE 地址。';
+      $('env-hint').textContent = 'KEY=value，每行一个；也兼容 JSON 对象。创建时会写入全部表单内容。';
+      $('save-server').textContent = '创建并启动';
+      setFormNotice('填写必填项后点击“创建并启动”，回执与错误会直接显示在这里。');
+      dialog.showModal();
+      $('name').focus();
+    };
+
+    const openEdit = (item) => {
+      editing = item;
+      $('server-form').reset();
+      $('name').value = item.name;
+      $('command').value = item.runtime;
+      $('args').value = item.arguments.join('\n');
+      $('stateful').checked = item.stateful;
+      $('env').value = Object.entries(item.environment || {})
+        .map(([key, value]) => `${key}=${value}`)
+        .join('\n');
+      $('import-section').hidden = true;
+      $('dialog-title').textContent = '编辑 MCP 服务';
+      $('dialog-subtitle').textContent = '接入地址保持不变；新配置验证成功后才会切换容器。';
+      $('env-hint').textContent = 'KEY=value，每行一个；完整配置已回显，保存时以表单内容为准。';
+      $('save-server').textContent = '验证并更新';
+      setFormNotice('修改后点击“验证并更新”，回执与错误会直接显示在这里。');
+      dialog.showModal();
+      $('name').focus();
+    };
+
+    const showLogin = () => {
+      if (dialog.open) dialog.close();
+      if (toolsDialog.open) closeToolsModal();
+      if (confirmDialog.open) closeConfirm(false);
+      if (appearanceDialog.open) appearanceDialog.close();
+      appShell.hidden = true;
+      appShell.setAttribute('aria-hidden', 'true');
+      loginShell.hidden = false;
+      $('login-password').value = '';
+      setLoginNotice();
+      $('login-username').focus();
+    };
+
+    const showPanel = () => {
+      loginShell.hidden = true;
+      appShell.hidden = false;
+      appShell.setAttribute('aria-hidden', 'false');
+    };
+
+    // ---------- Rendering ----------
+    const setActualVersion = (item, serverInfo, failed = false) => {
+      const node = $(`version-${item.slug}`);
+      if (!node) return;
+      node.classList.remove('pending', 'failed');
+      if (failed) {
+        node.classList.add('failed');
+        node.textContent = '实际服务版本 · 验证失败';
+        return;
+      }
+      if (serverInfo && serverInfo.version) {
+        node.textContent = `实际服务版本 · ${serverInfo.name || item.name}@${serverInfo.version}`;
+        return;
+      }
+      node.textContent = '实际服务版本 · MCP 未声明版本';
+    };
+
+    const setToolBadge = (slug, count) => {
+      const badge = $(`tool-count-${slug}`);
+      if (!badge) return;
+      badge.textContent = `${count} 个工具`;
+      badge.hidden = false;
+    };
+
+    const renderToolList = (panel, item, tools) => {
+      panel.replaceChildren();
+      const head = document.createElement('div');
+      head.className = 'tool-panel-head';
+      const title = document.createElement('h4');
+      title.textContent = `${item.name} 的工具（${tools.length}）`;
+      head.append(title);
+      panel.append(head);
+
+      if (!tools.length) {
+        const empty = document.createElement('span');
+        empty.className = 'tool-description';
+        empty.textContent = '此服务未声明工具。';
+        panel.append(empty);
+        return;
+      }
+
+      const list = document.createElement('ul');
+      list.className = 'tool-list';
+      for (const tool of tools) {
+        const row = document.createElement('li');
+        const toolName = document.createElement('span');
+        toolName.className = 'tool-name';
+        toolName.textContent = tool.name;
+        row.append(toolName);
+        if (tool.description) {
+          const description = document.createElement('span');
+          description.className = 'tool-description';
+          description.textContent = tool.description;
+          row.append(description);
+        }
+        list.append(row);
+      }
+      panel.append(list);
+    };
+
+    const updateCounts = () => {
+      $('count-all').textContent = String(allItems.length);
+      $('count-running').textContent = String(allItems.filter((item) => item.status === 'running').length);
+      $('count-offline').textContent = String(allItems.filter((item) => item.status !== 'running').length);
+      $('count-stateful').textContent = String(allItems.filter((item) => item.stateful).length);
+    };
+
+    const filteredItems = () => {
+      const query = searchInput.value.trim().toLowerCase();
+      return allItems.filter((item) => {
+        if (activeFilter === 'running' && item.status !== 'running') return false;
+        if (activeFilter === 'offline' && item.status === 'running') return false;
+        if (activeFilter === 'stateful' && !item.stateful) return false;
+        if (!query) return true;
+        const haystack = [
+          item.name,
+          item.slug,
+          item.runtime,
+          item.configured_package,
+          item.configured_command,
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        return haystack.includes(query);
+      });
+    };
+
+    const buildEndpointBlock = (item, labelText, url, copyLabel) => {
+      const block = document.createElement('div');
+      block.className = 'endpoint-block';
+
+      const head = document.createElement('div');
+      head.className = 'endpoint-head';
+      const label = document.createElement('span');
+      label.className = 'endpoint-label';
+      label.textContent = labelText;
+      head.append(label);
+
+      const row = document.createElement('div');
+      row.className = 'endpoint';
+      const code = document.createElement('code');
+      const updateUrlDisplay = () => {
+        const revealed = revealedKeys.has(item.slug);
+        code.textContent = maskEndpointUrl(url, revealed);
+        code.title = revealed ? url : '密钥已脱敏显示，点击右侧眼睛图标可查看明文';
+      };
+      updateUrlDisplay();
+
+      const copyBtn = document.createElement('button');
+      copyBtn.className = 'mini-btn copy';
+      copyBtn.type = 'button';
+      copyBtn.textContent = '复制';
+      copyBtn.setAttribute('aria-label', `复制 ${item.name} 的${copyLabel}`);
+      copyBtn.onclick = () => copyText(url, copyLabel);
+
+      row.append(code, copyBtn);
+      block.append(head, row);
+      return { block, updateUrlDisplay };
+    };
+
+    const render = () => {
+      updateCounts();
+      const items = filteredItems();
+      $('visible-count').textContent = `${items.length} 个`;
+      servers.replaceChildren();
+
+      if (!allItems.length) {
+        const empty = document.createElement('div');
+        empty.className = 'empty';
+        const strong = document.createElement('strong');
+        strong.textContent = '还没有托管任何 MCP 服务';
+        const tip = document.createElement('span');
+        tip.textContent = '点击右上角“新建服务”，直接粘贴你现有的 npx 或 uvx MCP JSON 配置即可启动。';
+        const cta = document.createElement('button');
+        cta.className = 'primary';
+        cta.type = 'button';
+        cta.textContent = '创建第一个服务';
+        cta.onclick = openCreate;
+        empty.append(strong, tip, cta);
+        servers.append(empty);
+        return;
+      }
+
+      if (!items.length) {
+        const empty = document.createElement('div');
+        empty.className = 'empty';
+        const strong = document.createElement('strong');
+        strong.textContent = '没有匹配当前筛选条件的服务';
+        const resetBtn = document.createElement('button');
+        resetBtn.className = 'secondary';
+        resetBtn.type = 'button';
+        resetBtn.textContent = '重置搜索与筛选';
+        resetBtn.onclick = () => {
+          searchInput.value = '';
+          clearSearchBtn.hidden = true;
+          setActiveFilter('all');
+        };
+        empty.append(strong, resetBtn);
+        servers.append(empty);
+        return;
+      }
+
+      for (const item of items) {
+        const card = document.createElement('article');
+        card.className = 'card';
+
+        // Header
+        const head = document.createElement('div');
+        head.className = 'card-head';
+
+        const avatar = document.createElement('div');
+        avatar.className = 'service-avatar';
+        avatar.style.background = avatarGradient(item.slug);
+        avatar.textContent = avatarInitials(item.name);
+        avatar.setAttribute('aria-hidden', 'true');
+
+        const titleWrap = document.createElement('div');
+        titleWrap.className = 'card-title-wrap';
+
+        const titleRow = document.createElement('div');
+        titleRow.className = 'service-title-row';
+
+        const name = document.createElement('h3');
+        name.className = 'name';
+        name.textContent = escapeText(item.name);
+        name.title = escapeText(item.name);
+
+        const status = document.createElement('span');
+        const isRunning = item.status === 'running';
+        status.className = `service-status${isRunning ? '' : ' offline'}`;
+        status.textContent = isRunning ? '运行中' : '待检查';
+        titleRow.append(name, status);
+
+        const badges = document.createElement('div');
+        badges.className = 'card-badges';
+
+        const runtimeBadge = document.createElement('span');
+        runtimeBadge.className = `meta-pill runtime-${item.runtime}`;
+        runtimeBadge.textContent = item.runtime;
+
+        const sessionBadge = document.createElement('span');
+        sessionBadge.className = 'meta-pill';
+        sessionBadge.textContent = item.stateful ? '保持会话' : '无状态';
+
+        const toolBadge = document.createElement('span');
+        toolBadge.className = 'meta-pill';
+        toolBadge.id = `tool-count-${item.slug}`;
+        const cachedVerify = verifyResults.get(item.slug);
+        if (cachedVerify && typeof cachedVerify.tool_count === 'number') {
+          toolBadge.textContent = `${cachedVerify.tool_count} 个工具`;
+        } else {
+          toolBadge.hidden = true;
+        }
+
+        badges.append(runtimeBadge, sessionBadge, toolBadge);
+        titleWrap.append(titleRow, badges);
+        head.append(avatar, titleWrap);
+
+        // Version & Package Panel
+        const versionPanel = document.createElement('div');
+        versionPanel.className = 'version-panel';
+
+        const configuredPackage = document.createElement('span');
+        configuredPackage.className = 'version-line version-configured';
+        configuredPackage.textContent = `配置包 · ${item.configured_package || '未识别'}`;
+        configuredPackage.title = configuredPackage.textContent;
+
+        const configuredCommand = document.createElement('span');
+        configuredCommand.className = 'version-line version-command';
+        configuredCommand.textContent = `配置命令 · ${item.configured_command || `${item.runtime} ${item.arguments.join(' ')}`}`;
+        configuredCommand.title = configuredCommand.textContent;
+
+        const actualVersion = document.createElement('span');
+        actualVersion.className = 'version-line version-actual pending';
+        actualVersion.id = `version-${item.slug}`;
+        actualVersion.textContent = '实际服务版本 · 验证中…';
+
+        versionPanel.append(configuredPackage, configuredCommand, actualVersion);
+
+        // Endpoints Group
+        const endpointsGroup = document.createElement('div');
+        endpointsGroup.className = 'endpoints-group';
+
+        const streamableBlock = buildEndpointBlock(item, 'Streamable HTTP 地址', item.endpoint, '远程 MCP 地址');
+        const sseBlock = buildEndpointBlock(item, 'SSE 兼容地址', item.sse_endpoint, 'SSE 兼容地址');
+
+        // Key visibility + copy JSON quick row inside Streamable header
+        const headerTools = document.createElement('div');
+        headerTools.className = 'endpoint-tools';
+
+        const toggleKeyBtn = document.createElement('button');
+        toggleKeyBtn.className = 'subtle-link-btn';
+        toggleKeyBtn.type = 'button';
+        const syncKeyBtn = () => {
+          const shown = revealedKeys.has(item.slug);
+          toggleKeyBtn.textContent = shown ? '隐藏密钥' : '显示密钥';
+          toggleKeyBtn.setAttribute('aria-pressed', String(shown));
+        };
+        syncKeyBtn();
+        toggleKeyBtn.onclick = () => {
+          if (revealedKeys.has(item.slug)) {
+            revealedKeys.delete(item.slug);
+          } else {
+            revealedKeys.add(item.slug);
+          }
+          syncKeyBtn();
+          streamableBlock.updateUrlDisplay();
+          sseBlock.updateUrlDisplay();
+        };
+
+        const copyJsonBtn = document.createElement('button');
+        copyJsonBtn.className = 'subtle-link-btn';
+        copyJsonBtn.type = 'button';
+        copyJsonBtn.textContent = '复制 JSON';
+        copyJsonBtn.title = '复制标准 mcpServers 客户端配置 JSON';
+        copyJsonBtn.onclick = () => {
+          const snippet = JSON.stringify(
+            { mcpServers: { [item.slug]: { url: item.endpoint } } },
+            null,
+            2,
+          );
+          copyText(snippet, `${item.name} 客户端 JSON 配置`);
+        };
+
+        headerTools.append(toggleKeyBtn, copyJsonBtn);
+        streamableBlock.block.querySelector('.endpoint-head').append(headerTools);
+        endpointsGroup.append(streamableBlock.block, sseBlock.block);
+
+        // Footer & Actions
+        const foot = document.createElement('div');
+        foot.className = 'card-foot';
+
+        const metaRow = document.createElement('div');
+        metaRow.className = 'card-meta-row';
+        const sub = document.createElement('span');
+        sub.className = 'service-key';
+        sub.textContent = `服务标识 · ${item.slug}`;
+        metaRow.append(sub);
+
+        const controls = document.createElement('div');
+        controls.className = 'card-controls';
+
+        const verify = document.createElement('button');
+        verify.className = 'secondary';
+        verify.type = 'button';
+        verify.textContent = '验证';
+        verify.onclick = async () => {
+          const label = verify.textContent;
+          verify.disabled = true;
+          verify.setAttribute('aria-busy', 'true');
+          verify.classList.add('loading');
+          verify.textContent = '验证中';
+          setNotice(`正在验证 ${item.name} 的 MCP 工具…`);
+          try {
+            const checked = await request(`api/servers/${item.slug}/verify`, { method: 'POST' });
+            verifyResults.set(item.slug, checked);
+            setActualVersion(item, checked.server_info);
+            setToolBadge(item.slug, checked.tool_count ?? (checked.tools || []).length);
+            if (toolsDialog.open && activeToolsItem && activeToolsItem.slug === item.slug) {
+              activeToolsList = checked.tools || [];
+              renderModalTools();
+            }
+            setNotice(`${item.name} 已验证：发现 ${checked.tool_count} 个工具。`);
+          } catch (error) {
+            verifyResults.set(item.slug, { failed: true });
+            setActualVersion(item, null, true);
+            if (!error.unauthenticated) setNotice(error.message, true);
+          } finally {
+            verify.disabled = false;
+            verify.removeAttribute('aria-busy');
+            verify.classList.remove('loading');
+            verify.textContent = label;
+          }
+        };
+
+        const showTools = document.createElement('button');
+        showTools.className = 'secondary';
+        showTools.type = 'button';
+        showTools.textContent = '工具';
+        showTools.setAttribute('aria-controls', 'tools-modal-panel');
+        showTools.setAttribute('aria-expanded', 'false');
+        showTools.onclick = () => openToolsModal(item, showTools);
+
+        const edit = document.createElement('button');
+        edit.className = 'secondary';
+        edit.type = 'button';
+        edit.textContent = '编辑';
+        edit.onclick = () => openEdit(item);
+
+        const rotate = document.createElement('button');
+        rotate.className = 'secondary';
+        rotate.type = 'button';
+        rotate.textContent = '轮换密钥';
+        rotate.onclick = async () => {
+          const accepted = await openConfirm({
+            title: '轮换访问密钥',
+            subtitle: item.name,
+            message: `确定为“${item.name}”生成新的 32 位访问密钥吗？`,
+            warning: '旧的 Streamable HTTP 与 SSE 地址会立即失效，已连接的客户端需要更新地址。',
+            confirmLabel: '确认轮换',
+            danger: true,
+          });
+          if (!accepted) return;
+          rotate.disabled = true;
+          rotate.classList.add('loading');
+          try {
+            await request(`api/servers/${item.slug}/rotate-key`, { method: 'POST' });
+            setNotice('访问密钥已轮换，请复制新地址。');
+            await load();
+          } catch (error) {
+            if (!error.unauthenticated) setNotice(error.message, true);
+          } finally {
+            rotate.disabled = false;
+            rotate.classList.remove('loading');
+          }
+        };
+
+        const del = document.createElement('button');
+        del.className = 'danger';
+        del.type = 'button';
+        del.textContent = '删除';
+        del.onclick = async () => {
+          const accepted = await openConfirm({
+            title: '删除 MCP 服务',
+            subtitle: item.name,
+            message: `确定永久删除“${item.name}”及其对应的运行容器吗？`,
+            warning: '此操作会停止并移除 Streamable HTTP 与 SSE 两个隔离容器，并清除服务配置。',
+            confirmLabel: '确认删除',
+            danger: true,
+          });
+          if (!accepted) return;
+          del.disabled = true;
+          del.classList.add('loading');
+          try {
+            await request(`api/servers/${item.slug}`, { method: 'DELETE' });
+            verifyResults.delete(item.slug);
+            revealedKeys.delete(item.slug);
+            setNotice('已删除服务。');
+            await load();
+          } catch (error) {
+            if (!error.unauthenticated) setNotice(error.message, true);
+          } finally {
+            del.disabled = false;
+            del.classList.remove('loading');
+          }
+        };
+
+        controls.append(verify, showTools, edit, rotate, del);
+        foot.append(metaRow, controls);
+
+        card.append(head, versionPanel, endpointsGroup, foot);
+        servers.append(card);
+
+        if (cachedVerify) {
+          if (cachedVerify.failed) {
+            setActualVersion(item, null, true);
+          } else {
+            setActualVersion(item, cachedVerify.server_info);
+          }
+        }
+      }
+    };
+
+    const renderModalTools = () => {
+      if (!activeToolsItem) return;
+      const query = toolsSearchInput.value.trim().toLowerCase();
+      const filtered = query
+        ? activeToolsList.filter((tool) =>
+            `${tool.name || ''} ${tool.description || ''}`.toLowerCase().includes(query),
+          )
+        : activeToolsList;
+      renderToolList(toolsModalPanel, activeToolsItem, filtered);
+    };
+
+    const closeToolsModal = () => {
+      if (activeToolsTrigger) {
+        activeToolsTrigger.setAttribute('aria-expanded', 'false');
+        activeToolsTrigger = null;
+      }
+      activeToolsItem = null;
+      activeToolsList = [];
+      toolsSearchInput.value = '';
+      if (toolsDialog.open) toolsDialog.close();
+    };
+
+    const fetchModalTools = async (item, triggerBtn) => {
+      const refreshBtn = $('tools-refresh');
+      refreshBtn.disabled = true;
+      refreshBtn.classList.add('loading');
+      if (triggerBtn) {
+        triggerBtn.disabled = true;
+        triggerBtn.setAttribute('aria-busy', 'true');
+        triggerBtn.classList.add('loading');
+      }
+      toolsModalPanel.textContent = `正在读取 ${item.name} 的工具…`;
+      try {
+        const checked = await request(`api/servers/${item.slug}/verify`, { method: 'POST' });
+        verifyResults.set(item.slug, checked);
+        setActualVersion(item, checked.server_info);
+        const total = checked.tool_count ?? (checked.tools || []).length;
+        setToolBadge(item.slug, total);
+        activeToolsList = checked.tools || [];
+        const versionText = checked.server_info && checked.server_info.version
+          ? ` · ${checked.server_info.name || item.name}@${checked.server_info.version}`
+          : '';
+        $('tools-dialog-subtitle').textContent = `共 ${total} 个工具${versionText}`;
+        renderModalTools();
+        setNotice(`${item.name} 的工具列表已读取。`);
+      } catch (error) {
+        toolsModalPanel.textContent = error.message || '工具列表读取失败。';
+        if (!error.unauthenticated) setNotice(error.message, true);
+      } finally {
+        refreshBtn.disabled = false;
+        refreshBtn.classList.remove('loading');
+        if (triggerBtn) {
+          triggerBtn.disabled = false;
+          triggerBtn.removeAttribute('aria-busy');
+          triggerBtn.classList.remove('loading');
+        }
+      }
+    };
+
+    const openToolsModal = async (item, triggerBtn) => {
+      if (activeToolsTrigger && activeToolsTrigger !== triggerBtn) {
+        activeToolsTrigger.setAttribute('aria-expanded', 'false');
+      }
+      activeToolsItem = item;
+      activeToolsTrigger = triggerBtn;
+      triggerBtn.setAttribute('aria-expanded', 'true');
+      $('tools-dialog-title').textContent = `${item.name} · 工具列表`;
+      $('tools-dialog-subtitle').textContent = `服务标识 · ${item.slug}`;
+      toolsSearchInput.value = '';
+      const cached = verifyResults.get(item.slug);
+      if (cached && !cached.failed && Array.isArray(cached.tools)) {
+        activeToolsList = cached.tools;
+        const versionText = cached.server_info && cached.server_info.version
+          ? ` · ${cached.server_info.name || item.name}@${cached.server_info.version}`
+          : '';
+        $('tools-dialog-subtitle').textContent = `共 ${cached.tool_count ?? cached.tools.length} 个工具${versionText}`;
+        renderModalTools();
+        toolsDialog.showModal();
+        toolsSearchInput.focus();
+        return;
+      }
+      toolsDialog.showModal();
+      await fetchModalTools(item, triggerBtn);
+    };
+
+    toolsSearchInput.addEventListener('input', renderModalTools);
+    $('tools-refresh').onclick = () => {
+      if (activeToolsItem) fetchModalTools(activeToolsItem, null);
+    };
+    $('tools-close').onclick = closeToolsModal;
+    $('tools-done').onclick = closeToolsModal;
+    toolsDialog.addEventListener('cancel', (event) => {
+      event.preventDefault();
+      closeToolsModal();
+    });
+
+    const refreshVersions = async (items) => {
+      await Promise.all(
+        items.map(async (item) => {
+          try {
+            const checked = await request(`api/servers/${item.slug}/verify`, { method: 'POST' });
+            verifyResults.set(item.slug, checked);
+            setActualVersion(item, checked.server_info);
+            setToolBadge(item.slug, checked.tool_count ?? (checked.tools || []).length);
+          } catch (_) {
+            verifyResults.set(item.slug, { failed: true });
+            setActualVersion(item, null, true);
+          }
+        }),
+      );
+    };
+
+    const checkSession = async () => {
+      try {
+        await request('api/auth/session');
+        return true;
+      } catch (error) {
+        if (error.unauthenticated) showLogin();
+        return false;
+      }
+    };
+
+    const load = async () => {
+      if (!(await checkSession())) return;
+      try {
+        const [meta, data] = await Promise.all([request('api/meta'), request('api/servers')]);
+        showPanel();
+        panelVersion.textContent = `面板构建版本 · ${meta.version}`;
+        allItems = data;
+        render();
+        refreshVersions(data);
+      } catch (error) {
+        if (!error.unauthenticated) setNotice(error.message, true);
+      }
+    };
+
+    // ---------- Filter & Search Events ----------
+    const setActiveFilter = (nextFilter) => {
+      activeFilter = nextFilter;
+      document.querySelectorAll('#filter-tabs .filter-tab').forEach((btn) => {
+        const isActive = btn.dataset.filter === nextFilter;
+        btn.classList.toggle('active', isActive);
+        btn.setAttribute('aria-selected', String(isActive));
+      });
+      render();
+    };
+
+    document.querySelectorAll('#filter-tabs .filter-tab').forEach((btn) => {
+      btn.onclick = () => setActiveFilter(btn.dataset.filter);
+    });
+
+    searchInput.addEventListener('input', () => {
+      clearSearchBtn.hidden = !searchInput.value;
+      render();
+    });
+    clearSearchBtn.onclick = () => {
+      searchInput.value = '';
+      clearSearchBtn.hidden = true;
+      render();
+      searchInput.focus();
+    };
+
+    document.addEventListener('keydown', (event) => {
+      if (event.key === '/' && !appShell.hidden && !dialog.open && !toolsDialog.open && !confirmDialog.open && !appearanceDialog.open) {
+        const tag = document.activeElement && document.activeElement.tagName;
+        if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') {
+          event.preventDefault();
+          searchInput.focus();
+        }
+      }
+    });
+
+    // ---------- Auth & Form Events ----------
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && loginShell.hidden) checkSession();
+    });
+
+    const closeDialog = () => {
+      dialog.close();
+      editing = null;
+      setFormNotice();
+    };
+
+    $('login-form').onsubmit = async (event) => {
+      event.preventDefault();
+      const submit = $('login-submit');
+      const label = submit.textContent;
+      submit.disabled = true;
+      submit.classList.add('loading');
+      submit.textContent = '登录中';
+      setLoginNotice();
+      try {
+        await request('api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            username: $('login-username').value,
+            password: $('login-password').value,
+          }),
+        });
+        await load();
+      } catch (error) {
+        setLoginNotice(error.message);
+      } finally {
+        submit.disabled = false;
+        submit.classList.remove('loading');
+        submit.textContent = label;
+      }
+    };
+
+    $('logout').onclick = async () => {
+      try {
+        await request('api/auth/logout', { method: 'POST' });
+      } catch (_) {}
+      showLogin();
+    };
+
     $('open-create').onclick = openCreate;
-    $('close-dialog').onclick = closeDialog; $('cancel').onclick = closeDialog;
-    $('apply-import').onclick = () => { try { let config = JSON.parse($('import-json').value); if (config.mcpServers) { const entries = Object.entries(config.mcpServers); if (entries.length !== 1) throw new Error('请一次导入一个 mcpServers 条目'); const [name, value] = entries[0]; config = {...value, name: config.name || name}; } if (!config.command || !Array.isArray(config.args)) throw new Error('需要 command 和 args 字段'); $('name').value = config.name || $('name').value; $('command').value = config.command; $('args').value = config.args.join('\n'); $('env').value = Object.entries(config.env || {}).map(([key, value]) => `${key}=${value}`).join('\n'); setNotice('配置已填入表单。'); } catch (error) { setNotice(error.message, true); } };
+    $('close-dialog').onclick = closeDialog;
+    $('cancel').onclick = closeDialog;
+
+    $('apply-import').onclick = () => {
+      try {
+        let config = JSON.parse($('import-json').value);
+        if (config.mcpServers) {
+          const entries = Object.entries(config.mcpServers);
+          if (entries.length !== 1) throw new Error('请一次导入一个 mcpServers 条目');
+          const [name, value] = entries[0];
+          config = { ...value, name: config.name || name };
+        }
+        if (!config.command || !Array.isArray(config.args)) {
+          throw new Error('需要 command 和 args 字段');
+        }
+        $('name').value = config.name || $('name').value;
+        $('command').value = config.command;
+        $('args').value = config.args.join('\n');
+        $('env').value = Object.entries(config.env || {})
+          .map(([key, value]) => `${key}=${value}`)
+          .join('\n');
+        setFormNotice('配置已填入表单，请核对后点击“创建并启动”。', 'success');
+      } catch (error) {
+        setFormNotice(error.message || 'JSON 解析失败', 'error');
+      }
+    };
+
     const readServerForm = () => {
       const name = $('name').value.trim();
-      const args = $('args').value.split('\n').map(v => v.trim()).filter(Boolean);
-      if (!name) { setFormNotice('请先填写“显示名称”。', true); $('name').focus(); return null; }
-      if (name.length > 80) { setFormNotice('显示名称不能超过 80 个字符。', true); $('name').focus(); return null; }
-      if (!args.length) { setFormNotice('请至少填写一个 MCP 包名或启动参数。', true); $('args').focus(); return null; }
-      return {name, command:$('command').value, args, env:$('env').value, stateful:$('stateful').checked};
+      const args = $('args').value
+        .split('\n')
+        .map((v) => v.trim())
+        .filter(Boolean);
+      if (!name) {
+        setFormNotice('请先填写“显示名称”。', 'error');
+        $('name').focus();
+        return null;
+      }
+      if (name.length > 80) {
+        setFormNotice('显示名称不能超过 80 个字符。', 'error');
+        $('name').focus();
+        return null;
+      }
+      if (!args.length) {
+        setFormNotice('请至少填写一个 MCP 包名或启动参数。', 'error');
+        $('args').focus();
+        return null;
+      }
+      return {
+        name,
+        command: $('command').value,
+        args,
+        env: $('env').value,
+        stateful: $('stateful').checked,
+      };
     };
-    $('save-server').onclick = () => { if (!$('save-server').disabled) setFormNotice(`已点击“${editing ? '验证并更新' : '创建并启动'}”，正在检查输入…`); };
-    $('server-form').onsubmit = async (event) => { event.preventDefault(); const current = editing; const save = $('save-server'); const payload = readServerForm(); if (!payload) return; save.disabled = true; save.setAttribute('aria-busy', 'true'); save.classList.add('loading'); save.textContent = current ? '更新中' : '创建中'; setFormNotice(current ? '输入已通过，正在验证新配置并切换服务…' : '输入已通过，正在创建容器并启动 MCP…'); try { const result = await request(current ? `api/servers/${current.slug}` : 'api/servers', { method: current ? 'PATCH' : 'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload) }); closeDialog(); setNotice(current ? `已更新 ${result.name}，地址保持不变。` : `已启动 ${result.name}：${result.endpoint}`); await load(); } catch (error) { if (!error.unauthenticated) setFormNotice(error.message || '请求失败', true); } finally { save.disabled = false; save.removeAttribute('aria-busy'); save.classList.remove('loading'); save.textContent = current ? '验证并更新' : '创建并启动'; } };
+
+    $('save-server').onclick = () => {
+      if (!$('save-server').disabled) {
+        setFormNotice(`已点击“${editing ? '验证并更新' : '创建并启动'}”，正在检查输入…`);
+      }
+    };
+
+    $('server-form').onsubmit = async (event) => {
+      event.preventDefault();
+      const current = editing;
+      const save = $('save-server');
+      const payload = readServerForm();
+      if (!payload) return;
+
+      save.disabled = true;
+      save.setAttribute('aria-busy', 'true');
+      save.classList.add('loading');
+      save.textContent = current ? '更新中' : '创建中';
+      setFormNotice(current ? '输入已通过，正在验证新配置并切换服务…' : '输入已通过，正在创建容器并启动 MCP…');
+
+      try {
+        const result = await request(current ? `api/servers/${current.slug}` : 'api/servers', {
+          method: current ? 'PATCH' : 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        closeDialog();
+        setNotice(current ? `已更新 ${result.name}，地址保持不变。` : `已启动 ${result.name}：${result.endpoint}`);
+        await load();
+      } catch (error) {
+        if (!error.unauthenticated) setFormNotice(error.message || '请求失败', 'error');
+      } finally {
+        save.disabled = false;
+        save.removeAttribute('aria-busy');
+        save.classList.remove('loading');
+        save.textContent = current ? '验证并更新' : '创建并启动';
+      }
+    };
+
+    // ---------- Appearance Dialog Events ----------
+    $('toggle-theme').onclick = () => {
+      if (appearance.theme === 'daylight') {
+        appearance.theme = 'twilight';
+      } else {
+        appearance.theme = 'daylight';
+      }
+      saveAppearance();
+    };
+
+    $('open-appearance').onclick = () => {
+      applyAppearance();
+      appearanceDialog.showModal();
+    };
+    $('appearance-close').onclick = () => appearanceDialog.close();
+
+    document.querySelectorAll('#theme-presets .preset-card').forEach((card) => {
+      card.onclick = () => {
+        appearance.theme = card.dataset.themeChoice;
+        applyAppearance();
+      };
+    });
+
+    $('dim-range').oninput = (event) => {
+      appearance.dim = Number(event.target.value);
+      applyAppearance();
+    };
+
+    $('blur-range').oninput = (event) => {
+      appearance.blur = Number(event.target.value);
+      applyAppearance();
+    };
+
+    $('wallpaper-file').onchange = (event) => {
+      const file = event.target.files && event.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === 'string') {
+          appearance.wallpaper = reader.result;
+          applyAppearance();
+        }
+      };
+      reader.readAsDataURL(file);
+    };
+
+    $('save-appearance').onclick = () => {
+      const urlVal = $('wallpaper-url').value.trim();
+      if (urlVal) {
+        if (!/^https?:\/\//i.test(urlVal)) {
+          setNotice('壁纸链接需以 http:// 或 https:// 开头。', true);
+          return;
+        }
+        appearance.wallpaper = urlVal;
+      } else if (!String(appearance.wallpaper || '').startsWith('data:')) {
+        appearance.wallpaper = '';
+      }
+      saveAppearance();
+      appearanceDialog.close();
+      setNotice('外观设置已保存。');
+    };
+
+    $('reset-appearance').onclick = () => {
+      appearance = { ...defaultAppearance };
+      $('wallpaper-file').value = '';
+      saveAppearance();
+      setNotice('已恢复默认外观设置。');
+    };
+
+    // ---------- Boot ----------
+    loadAppearance();
     load();
   </script>
 </body>
