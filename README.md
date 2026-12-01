@@ -6,7 +6,7 @@
 
 - 从标准 MCP JSON 或表单导入 `npx`、`uvx` 服务配置
 - 为每个服务独立启动、隔离运行，并限制为 1 CPU / 512 MiB 内存；容器根目录只读、丢弃全部 capabilities、禁止提权并限制进程数
-- 一次创建，同时提供优先使用的 Streamable HTTP 与旧客户端需要的 SSE
+- 一次创建，同时提供优先使用的 Streamable HTTP 与旧客户端需要的 SSE（SSE 可在创建或编辑时关闭，只保留一个容器）
 - 在切换编辑后的容器前，先完成 MCP `initialize → tools/list` 校验
 - 管理页可查看状态、重新验证工具、编辑和删除服务
 - 支持专属 URL 密钥；没有密钥的兼容地址使用 HTTP Basic Auth
@@ -16,6 +16,8 @@
 ## 工作方式
 
 每一个逻辑服务都有两份隔离的运行容器：一份运行 Streamable HTTP，另一份运行 SSE。它们使用相同的 MCP 包、参数和环境变量，但各自维护 transport 所需的生命周期。
+
+只有仍在用 SSE 的旧客户端才需要第二份容器。创建或编辑服务时关闭「同时提供 SSE 兼容地址」，该服务就只启动 Streamable HTTP 容器，容器数减半，管理页也不再显示 SSE 地址。关闭后访问该服务的 `/sse` 与 `/message` 会返回 404。已存在的服务默认保持开启，不会因为升级而中断正在使用 SSE 的客户端。
 
 ```mermaid
 flowchart LR
@@ -39,7 +41,7 @@ flowchart LR
 | 用途 | 地址 | 认证 |
 | --- | --- | --- |
 | 推荐：Streamable HTTP | `https://<YOUR_MCP_DOMAIN>/<slug>/<key>/mcp` | URL 中的专属密钥 |
-| SSE 兼容 | `https://<YOUR_MCP_DOMAIN>/<slug>/<key>/sse` | URL 中的专属密钥 |
+| SSE 兼容（关闭 SSE 时不可用） | `https://<YOUR_MCP_DOMAIN>/<slug>/<key>/sse` | URL 中的专属密钥 |
 | 旧客户端兼容 | `https://<YOUR_MCP_DOMAIN>/<slug>/mcp` 或 `/sse` | HTTP Basic Auth |
 
 SSE 客户端只需要配置 `/sse` 地址。服务建立订阅后会在 SSE endpoint 事件中提供对应的 `/message` 地址；客户端按协议使用它，无需手工拼接。
@@ -146,11 +148,11 @@ docker compose up -d --remove-orphans panel
 创建时会发生以下事情：
 
 1. 面板生成服务标识与 32 字符专属访问密钥。
-2. Docker 启动 `mcp-managed-<slug>`（Streamable HTTP）和 `mcp-managed-<slug>-sse`（SSE）。
-3. 管理页展示两种可复制的公网地址。
+2. Docker 启动 `mcp-managed-<slug>`（Streamable HTTP）和 `mcp-managed-<slug>-sse`（SSE；关闭 SSE 时只启动前者）。
+3. 管理页展示可复制的公网地址（关闭 SSE 时只有 Streamable HTTP 一条）。
 4. 点击“验证”时，面板会对 Streamable HTTP 服务执行 `initialize → notifications/initialized → tools/list`，并展示发现的工具数。
 
-编辑服务会先启动候选容器并验证 Streamable HTTP MCP 握手；成功后才替换旧容器。删除服务会同时移除两种 transport 容器及其保存的服务配置。
+编辑服务会先启动候选容器并验证 Streamable HTTP MCP 握手；成功后才替换旧容器（编辑时关闭 SSE 会一并移除旧 SSE 容器）。删除服务会同时移除两种 transport 容器及其保存的服务配置。
 
 ## 日常运维
 
@@ -180,7 +182,7 @@ docker logs --tail 100 mcp-panel
 
 ```text
 mcp-managed-<slug>       # Streamable HTTP
-mcp-managed-<slug>-sse   # SSE
+mcp-managed-<slug>-sse   # SSE（关闭 SSE 的服务不会有这个容器）
 ```
 
 ### 本地开发与测试

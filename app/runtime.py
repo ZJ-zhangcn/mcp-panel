@@ -68,12 +68,13 @@ class DockerRuntime:
             labels={"mcp-panel.managed": "true", "mcp-panel.slug": spec.slug, "mcp-panel.transport": transport},
         )
 
-    def start(self, spec: ServerSpec, launch: Launch, sse_launch: Launch) -> str:
+    def start(self, spec: ServerSpec, launch: Launch, sse_launch: Launch | None) -> str:
         created = []
         try:
             created.append(self._run(spec, launch, self.container_name(spec.slug), "streamable-http"))
-            created.append(self._run(spec, sse_launch, self.sse_container_name(spec.slug), "sse"))
-            self._verify_startup(self.target(spec.slug), self.sse_target(spec.slug))
+            if sse_launch is not None:
+                created.append(self._run(spec, sse_launch, self.sse_container_name(spec.slug), "sse"))
+            self._verify_startup(self.target(spec.slug), self.sse_target(spec.slug) if sse_launch else None)
         except Exception:
             # Only remove containers created by this attempt.  A name conflict
             # must never delete an already-running service with the same slug.
@@ -100,7 +101,7 @@ class DockerRuntime:
             except docker.errors.NotFound:
                 pass
 
-    def replace(self, spec: ServerSpec, launch: Launch, sse_launch: Launch) -> str:
+    def replace(self, spec: ServerSpec, launch: Launch, sse_launch: Launch | None) -> str:
         final_name = self.container_name(spec.slug)
         sse_final_name = self.sse_container_name(spec.slug)
         suffix = token_hex(4)
@@ -109,8 +110,11 @@ class DockerRuntime:
         candidate = self._run(spec, launch, candidate_name, "streamable-http")
         try:
             self._verify_target(self.target_for_name(candidate_name))
-            sse_candidate = self._run(spec, sse_launch, sse_candidate_name, "sse")
-            self._verify_health(self.target_for_name(sse_candidate_name))
+            sse_candidate = (
+                self._run(spec, sse_launch, sse_candidate_name, "sse") if sse_launch is not None else None
+            )
+            if sse_candidate is not None:
+                self._verify_health(self.target_for_name(sse_candidate_name))
         except Exception:
             self._remove_container(candidate)
             self._remove_container(self._existing_container(sse_candidate_name))
@@ -120,31 +124,36 @@ class DockerRuntime:
         old_sse = self._existing_container(sse_final_name)
         old_name = f"{final_name}-previous-{suffix}"
         old_sse_name = f"{sse_final_name}-previous-{suffix}"
+        # When SSE is turned off, the old SSE container is not renamed away; it
+        # is removed together with the other old container after the swap.
         try:
             if old is not None:
                 old.rename(old_name)
-            if old_sse is not None:
+            if old_sse is not None and sse_launch is not None:
                 old_sse.rename(old_sse_name)
             candidate.rename(final_name)
-            sse_candidate.rename(sse_final_name)
+            if sse_candidate is not None:
+                sse_candidate.rename(sse_final_name)
         except Exception:
             self._remove_container(candidate)
             self._remove_container(sse_candidate)
             if old is not None:
                 old.rename(final_name)
-            if old_sse is not None:
+            if old_sse is not None and sse_launch is not None:
                 old_sse.rename(sse_final_name)
             raise
         self._remove_container(old)
         self._remove_container(old_sse)
-        return self.status(spec.slug)
+        return self.status(spec.slug, spec.enable_sse)
 
     def remove(self, slug: str) -> None:
         for name in (self.container_name(slug), self.sse_container_name(slug)):
             self._remove_container(self._existing_container(name))
 
-    def status(self, slug: str) -> str:
-        names = (self.container_name(slug), self.sse_container_name(slug))
+    def status(self, slug: str, enable_sse: bool = True) -> str:
+        names = (self.container_name(slug),)
+        if enable_sse:
+            names = (*names, self.sse_container_name(slug))
         found = {
             container.name: container.status
             for container in self._docker().containers.list(
@@ -152,6 +161,8 @@ class DockerRuntime:
             )
         }
         states = [found.get(name, "missing") for name in names]
+        if len(states) == 1:
+            return states[0]
         if states[0] == states[1]:
             return states[0]
         if "running" in states:
@@ -186,11 +197,12 @@ class DockerRuntime:
             if transient or (slug and slug not in known_slugs):
                 self._remove_container(container)
 
-    def _verify_startup(self, http_target: str, sse_target: str) -> None:
-        """Verify both transports against one hard 45-second deadline."""
+    def _verify_startup(self, http_target: str, sse_target: str | None) -> None:
+        """Verify the started transports against one hard 45-second deadline."""
         deadline = time.monotonic() + 45
         self._verify_target(http_target, deadline=deadline)
-        self._verify_health(sse_target, deadline=deadline)
+        if sse_target is not None:
+            self._verify_health(sse_target, deadline=deadline)
 
     @staticmethod
     def _remaining_timeout(deadline: float) -> float:
@@ -229,10 +241,11 @@ class DockerRuntime:
             return json.loads("\n".join(chunks))
         return response.json()
 
-    def verify(self, slug: str) -> dict[str, Any]:
+    def verify(self, slug: str, enable_sse: bool = True) -> dict[str, Any]:
         result = self._verify_target(self.target(slug))
-        self._verify_health(self.sse_target(slug))
-        result["sse_status"] = "ready"
+        if enable_sse:
+            self._verify_health(self.sse_target(slug))
+            result["sse_status"] = "ready"
         return result
 
     @staticmethod

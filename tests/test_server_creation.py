@@ -15,7 +15,8 @@ class FakeRuntime:
         self.removed = []
         self.replacements = []
         self.verifications = []
-        self.verification_headers = []
+        self.verify_sse_flags = []
+        self.status_calls = []
 
     def ensure_network(self):
         return None
@@ -34,7 +35,8 @@ class FakeRuntime:
     def reconcile(self, known_slugs):
         return None
 
-    def status(self, slug):
+    def status(self, slug, enable_sse=True):
+        self.status_calls.append((slug, enable_sse))
         return "running"
 
     def target(self, slug):
@@ -43,9 +45,9 @@ class FakeRuntime:
     def sse_target(self, slug):
         return f"http://sse-{slug}:8000"
 
-    def verify(self, slug, headers=None):
+    def verify(self, slug, enable_sse=True):
         self.verifications.append(slug)
-        self.verification_headers.append(headers or {})
+        self.verify_sse_flags.append(enable_sse)
         return {
             "status": "ready",
             "tool_count": 3,
@@ -766,6 +768,74 @@ def test_proxy_forwards_only_the_two_sse_protocol_paths_to_the_sse_container(tmp
     assert client.get("/proxy/github/not-a-transport", headers=headers).status_code == 404
 
 
+def test_streamable_only_service_has_no_sse_address_and_rejects_sse_proxy(tmp_path):
+    runtime = FakeRuntime()
+    client = authenticated_client(make_app(tmp_path, runtime))
+
+    created = client.post(
+        "/api/servers",
+        json={
+            "name": "GitHub",
+            "command": "npx",
+            "args": ["github-mcp"],
+            "enable_sse": False,
+        },
+    )
+    assert created.status_code == 201
+    body = created.json()
+    assert body["enable_sse"] is False
+    assert body["sse_endpoint"] is None
+    assert re.fullmatch(r"https://mcp\.942645\.xyz/github/[A-Za-z0-9_-]{32}/mcp", body["endpoint"])
+
+    # Only one container is started, and the SSE one is skipped entirely.
+    spec, launch, sse_launch = runtime.launches[0]
+    assert spec.enable_sse is False
+    assert sse_launch is None
+    assert "--outputTransport" in launch.command
+
+    key = body["endpoint"].split("/")[-2]
+    headers = {"X-MCP-Access-Key": key}
+    # The proxy answers like an unknown route instead of hitting a dead target.
+    assert client.get("/proxy/github/sse", headers=headers).status_code == 404
+    assert client.post("/proxy/github/message", headers=headers).status_code == 404
+
+
+def test_sse_can_be_turned_off_by_editing_a_service(tmp_path):
+    runtime = FakeRuntime()
+    client = authenticated_client(make_app(tmp_path, runtime))
+    created = client.post(
+        "/api/servers", json={"name": "GitHub", "command": "npx", "args": ["github-mcp"]}
+    ).json()
+    assert created["enable_sse"] is True
+
+    updated = client.patch(
+        "/api/servers/github",
+        json={
+            "name": "GitHub",
+            "command": "npx",
+            "args": ["github-mcp"],
+            "enable_sse": False,
+        },
+    )
+
+    assert updated.status_code == 200
+    assert updated.json()["enable_sse"] is False
+    assert updated.json()["sse_endpoint"] is None
+    # The edit path is told to skip the SSE container as well.
+    _, _, sse_launch = runtime.replacements[0]
+    assert sse_launch is None
+    assert client.get("/api/servers").json()[0]["enable_sse"] is False
+    assert runtime.status_calls[-1] == ("github", False)
+
+
+def test_panel_defaults_new_mcp_services_to_sse_enabled(tmp_path):
+    page = browser_client(make_app(tmp_path, FakeRuntime())).get("/")
+
+    assert '<input id="enable-sse" type="checkbox" checked>' in page.text
+    assert "enable_sse: $('enable-sse').checked" in page.text
+    assert "item.sse_endpoint" in page.text
+
+
 def test_key_value_environment_lines_are_parsed_for_service_creation(tmp_path):
     runtime = FakeRuntime()
     client = authenticated_client(make_app(tmp_path, runtime))
@@ -1068,6 +1138,9 @@ def test_existing_servers_receive_a_stable_url_key_during_database_migration(tmp
     assert listed.status_code == 200
     endpoint = listed.json()[0]["endpoint"]
     assert re.fullmatch(r"https://mcp\.942645\.xyz/legacy-search/[A-Za-z0-9_-]{32}/mcp", endpoint)
+    # Services created before the SSE switch existed keep running SSE.
+    assert listed.json()[0]["enable_sse"] is True
+    assert listed.json()[0]["sse_endpoint"].endswith("/sse")
 
 
 def test_panel_page_is_served(tmp_path):

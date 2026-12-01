@@ -162,6 +162,123 @@ def test_docker_runtime_creates_an_isolated_restartable_mcp_container(monkeypatc
         assert sse_options[key] == options[key]
 
 
+def test_docker_runtime_skips_the_sse_container_when_it_is_disabled(monkeypatch):
+    from app.runtime import DockerRuntime
+
+    class Networks:
+        def get(self, name):
+            return object()
+
+    class Containers:
+        def __init__(self):
+            self.runs = []
+
+        def run(self, image, **kwargs):
+            self.runs.append((image, kwargs))
+
+    class Client:
+        def __init__(self):
+            self.networks = Networks()
+            self.containers = Containers()
+
+    client = Client()
+    runtime = DockerRuntime(client=client)
+    spec = ServerSpec(
+        "GitHub", "github", "npx", ["github-mcp"], {}, enable_sse=False
+    )
+    launch = Launch("supercorp/supergateway:3.4.3", ["--stdio", "npx -y github-mcp"], {})
+    sse_checked = []
+    monkeypatch.setattr(runtime, "_verify_target", lambda target, **kwargs: {"status": "ready"})
+    monkeypatch.setattr(
+        runtime, "_verify_health", lambda target, **kwargs: sse_checked.append(target)
+    )
+
+    status = runtime.start(spec, launch, None)
+
+    assert status == "starting"
+    assert [options["name"] for _, options in client.containers.runs] == ["mcp-managed-github"]
+    # Nothing is polled over SSE when no SSE container was started.
+    assert sse_checked == []
+
+
+def test_docker_runtime_status_ignores_the_missing_sse_container(monkeypatch):
+    from app.runtime import DockerRuntime
+
+    class Container:
+        def __init__(self, name, status):
+            self.name = name
+            self.status = status
+
+    class Containers:
+        def list(self, all, filters):
+            # Only the Streamable HTTP container exists for this service.
+            assert filters == {"name": "^(mcp-managed-svc)$"}
+            return [Container("mcp-managed-svc", "running")]
+
+    class Client:
+        containers = Containers()
+
+    assert DockerRuntime(client=Client()).status("svc", enable_sse=False) == "running"
+
+
+def test_docker_runtime_removes_the_old_sse_container_when_sse_is_disabled(monkeypatch):
+    from app.runtime import DockerRuntime
+
+    class Container:
+        def __init__(self, name, status=None):
+            self.name = name
+            self.status = status
+            self.actions = []
+
+        def rename(self, name):
+            self.actions.append(("rename", name))
+            self.name = name
+
+        def remove(self, force):
+            self.actions.append(("remove", force))
+
+    existing_http = Container("mcp-managed-github")
+    existing_sse = Container("mcp-managed-github-sse")
+
+    class Containers:
+        def __init__(self):
+            self.candidates = []
+
+        def get(self, name):
+            if name == "mcp-managed-github":
+                return existing_http
+            if name == "mcp-managed-github-sse":
+                return existing_sse
+            raise __import__("docker").errors.NotFound("missing")
+
+        def list(self, all, filters):
+            # Only the container currently serving the final name exists; after
+            # the swap that is the former candidate.
+            return [item for item in self.candidates if item.name == "mcp-managed-github"]
+
+        def run(self, image, **kwargs):
+            container = Container(kwargs["name"], "running")
+            self.candidates.append(container)
+            return container
+
+    class Client:
+        def __init__(self):
+            self.containers = Containers()
+
+    runtime = DockerRuntime(client=Client())
+    spec = ServerSpec("GitHub", "github", "npx", ["github-mcp"], {}, enable_sse=False)
+    launch = Launch("supercorp/supergateway:3.4.3", ["--stdio", "npx -y github-mcp"], {})
+    monkeypatch.setattr(runtime, "_verify_target", lambda target, **kwargs: {"status": "ready"})
+
+    status = runtime.replace(spec, launch, None)
+
+    assert status == "running"
+    # The old SSE container is dropped: no new SSE container replaced it.
+    assert existing_sse.name == "mcp-managed-github-sse"
+    assert ("remove", True) in existing_sse.actions
+    assert ("remove", True) in existing_http.actions
+
+
 def test_managed_container_tmpfs_covers_npm_uv_and_scratch_paths():
     from app.runtime import MANAGED_TMPFS
 

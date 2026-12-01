@@ -87,6 +87,10 @@ class ServerSpec:
     environment: dict[str, str]
     stateful: bool = True
     access_key: str = ""
+    # Each service runs one container per transport.  SSE is only needed for
+    # legacy clients that cannot speak Streamable HTTP, so it can be disabled
+    # to halve the container count.
+    enable_sse: bool = True
 
 
 @dataclass(frozen=True)
@@ -99,17 +103,17 @@ class Launch:
 class Runtime(Protocol):
     def ensure_network(self) -> None: ...
 
-    def start(self, spec: ServerSpec, launch: Launch, sse_launch: Launch) -> str: ...
+    def start(self, spec: ServerSpec, launch: Launch, sse_launch: Launch | None) -> str: ...
 
-    def replace(self, spec: ServerSpec, launch: Launch, sse_launch: Launch) -> str: ...
+    def replace(self, spec: ServerSpec, launch: Launch, sse_launch: Launch | None) -> str: ...
 
     def remove(self, slug: str) -> None: ...
 
     def reconcile(self, known_slugs: set[str]) -> None: ...
 
-    def status(self, slug: str) -> str: ...
+    def status(self, slug: str, enable_sse: bool = True) -> str: ...
 
-    def verify(self, slug: str) -> dict[str, Any]: ...
+    def verify(self, slug: str, enable_sse: bool = True) -> dict[str, Any]: ...
 
     def target(self, slug: str) -> str: ...
 
@@ -122,6 +126,7 @@ class CreateServerRequest(BaseModel):
     args: list[str] = Field(min_length=1, max_length=64)
     env: dict[str, str] | str = Field(default_factory=dict)
     stateful: bool = True
+    enable_sse: bool = True
 
 
 class UpdateServerRequest(BaseModel):
@@ -130,6 +135,7 @@ class UpdateServerRequest(BaseModel):
     args: list[str] = Field(min_length=1, max_length=64)
     env: dict[str, str] | str = Field(default_factory=dict)
     stateful: bool = True
+    enable_sse: bool = True
 
 
 class LoginRequest(BaseModel):
@@ -282,6 +288,7 @@ def build_server_spec(
     environment: dict[str, str],
     stateful: bool,
     access_key: str | None = None,
+    enable_sse: bool = True,
 ) -> ServerSpec:
     runtime = command.strip()
     if runtime not in {"npx", "uvx"}:
@@ -303,6 +310,7 @@ def build_server_spec(
         environment=environment,
         stateful=stateful,
         access_key=access_key or new_mcp_access_key(),
+        enable_sse=enable_sse,
     )
 
 
@@ -314,6 +322,7 @@ def build_spec(payload: CreateServerRequest) -> ServerSpec:
         args=payload.args,
         environment=parse_environment(payload.env),
         stateful=payload.stateful,
+        enable_sse=payload.enable_sse,
     )
 
 
@@ -326,6 +335,7 @@ def build_updated_spec(payload: UpdateServerRequest, existing: ServerSpec) -> Se
         environment=parse_environment(payload.env),
         stateful=payload.stateful,
         access_key=existing.access_key,
+        enable_sse=payload.enable_sse,
     )
 
 
@@ -485,7 +495,8 @@ class Store:
                     environment_json TEXT NOT NULL,
                     stateful INTEGER NOT NULL,
                     access_key TEXT NOT NULL,
-                    status TEXT NOT NULL
+                    status TEXT NOT NULL,
+                    enable_sse INTEGER NOT NULL DEFAULT 1
                 )
                 """
             )
@@ -516,6 +527,12 @@ class Store:
             columns = {row[1] for row in self.connection.execute("PRAGMA table_info(servers)")}
             if "access_key" not in columns:
                 self.connection.execute("ALTER TABLE servers ADD COLUMN access_key TEXT")
+            if "enable_sse" not in columns:
+                # Existing services have always run an SSE container; the
+                # column value only overrides that default after a real edit.
+                self.connection.execute(
+                    "ALTER TABLE servers ADD COLUMN enable_sse INTEGER NOT NULL DEFAULT 1"
+                )
             missing_access_keys = self.connection.execute(
                 "SELECT slug FROM servers WHERE access_key IS NULL OR access_key = ''"
             ).fetchall()
@@ -526,8 +543,8 @@ class Store:
     def insert(self, spec: ServerSpec, status: str) -> None:
         with self._lock:
             self.connection.execute(
-                "INSERT INTO servers (slug, name, runtime, arguments_json, environment_json, stateful, access_key, status) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO servers (slug, name, runtime, arguments_json, environment_json, stateful, access_key, status, enable_sse) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     spec.slug,
                     spec.name,
@@ -537,6 +554,7 @@ class Store:
                     int(spec.stateful),
                     spec.access_key,
                     status,
+                    int(spec.enable_sse),
                 ),
             )
             self.connection.commit()
@@ -544,7 +562,7 @@ class Store:
     def list(self) -> list[tuple[ServerSpec, str]]:
         with self._lock:
             rows = self.connection.execute(
-                "SELECT slug, name, runtime, arguments_json, environment_json, stateful, access_key, status "
+                "SELECT slug, name, runtime, arguments_json, environment_json, stateful, access_key, status, enable_sse "
                 "FROM servers ORDER BY name COLLATE NOCASE"
             ).fetchall()
         return [
@@ -557,6 +575,7 @@ class Store:
                     environment=json.loads(row[4]),
                     stateful=bool(row[5]),
                     access_key=row[6],
+                    enable_sse=bool(row[8]),
                 ),
                 row[7],
             )
@@ -566,7 +585,9 @@ class Store:
     def get(self, slug: str) -> ServerSpec | None:
         with self._lock:
             row = self.connection.execute(
-                "SELECT slug, name, runtime, arguments_json, environment_json, stateful, access_key FROM servers WHERE slug = ?", (slug,)
+                "SELECT slug, name, runtime, arguments_json, environment_json, stateful, access_key, enable_sse "
+                "FROM servers WHERE slug = ?",
+                (slug,),
             ).fetchone()
         if row is None:
             return None
@@ -578,13 +599,14 @@ class Store:
             environment=json.loads(row[4]),
             stateful=bool(row[5]),
             access_key=row[6],
+            enable_sse=bool(row[7]),
         )
 
     def update(self, spec: ServerSpec, status: str) -> bool:
         with self._lock:
             cursor = self.connection.execute(
-                "UPDATE servers SET name = ?, runtime = ?, arguments_json = ?, environment_json = ?, stateful = ?, access_key = ?, status = ? "
-                "WHERE slug = ?",
+                "UPDATE servers SET name = ?, runtime = ?, arguments_json = ?, environment_json = ?, stateful = ?, "
+                "access_key = ?, status = ?, enable_sse = ? WHERE slug = ?",
                 (
                     spec.name,
                     spec.runtime,
@@ -593,6 +615,7 @@ class Store:
                     int(spec.stateful),
                     spec.access_key,
                     status,
+                    int(spec.enable_sse),
                     spec.slug,
                 ),
             )
@@ -645,9 +668,12 @@ def public_server(spec: ServerSpec, status: str) -> dict[str, Any]:
         "configured_command": configured_command(spec),
         "environment": spec.environment,
         "stateful": spec.stateful,
+        "enable_sse": spec.enable_sse,
         "status": status,
         "endpoint": f"{PUBLIC_ORIGIN}/{spec.slug}/{spec.access_key}/mcp",
-        "sse_endpoint": f"{PUBLIC_ORIGIN}/{spec.slug}/{spec.access_key}/sse",
+        "sse_endpoint": (
+            f"{PUBLIC_ORIGIN}/{spec.slug}/{spec.access_key}/sse" if spec.enable_sse else None
+        ),
         "managed": True,
     }
 
@@ -810,7 +836,11 @@ def create_app(
                 raise HTTPException(status_code=409, detail="该名称已存在")
             try:
                 runtime.ensure_network()
-                status = runtime.start(spec, build_launch(spec), build_sse_launch(spec))
+                status = runtime.start(
+                    spec,
+                    build_launch(spec),
+                    build_sse_launch(spec) if spec.enable_sse else None,
+                )
                 store.insert(spec, status)
             except sqlite3.IntegrityError as error:
                 raise HTTPException(status_code=409, detail="该名称已存在") from error
@@ -834,7 +864,11 @@ def create_app(
         with write_lock:
             try:
                 runtime.ensure_network()
-                status = runtime.replace(spec, build_launch(spec), build_sse_launch(spec))
+                status = runtime.replace(
+                    spec,
+                    build_launch(spec),
+                    build_sse_launch(spec) if spec.enable_sse else None,
+                )
             except Exception as error:
                 logger.exception("failed to replace MCP service slug=%s", slug)
                 raise HTTPException(status_code=502, detail="新配置验证失败，原服务保持运行") from error
@@ -860,8 +894,9 @@ def create_app(
                 environment=existing.environment,
                 stateful=existing.stateful,
                 access_key=new_mcp_access_key(),
+                enable_sse=existing.enable_sse,
             )
-            status = runtime.status(slug)
+            status = runtime.status(slug, existing.enable_sse)
             store.update(rotated, status)
             verify_cache.pop(slug, None)
             return public_server(rotated, status)
@@ -869,18 +904,21 @@ def create_app(
     @app.get("/api/servers")
     def list_servers(request: Request) -> list[dict[str, Any]]:
         require_admin(request)
-        return [public_server(spec, runtime.status(spec.slug)) for spec, _ in store.list()]
+        return [public_server(spec, runtime.status(spec.slug, spec.enable_sse)) for spec, _ in store.list()]
 
     @app.post("/api/servers/{slug}/verify")
     def verify_server(slug: str, request: Request) -> dict[str, Any]:
         require_admin(request)
         if not SLUG_RE.fullmatch(slug) or not store.exists(slug):
             raise HTTPException(status_code=404, detail="服务不存在")
+        spec = store.get(slug)
+        if spec is None:
+            raise HTTPException(status_code=404, detail="服务不存在")
         cached = verify_cache.get(slug)
         if cached and time.monotonic() - cached[0] < VERIFY_CACHE_TTL:
             return cached[1]
         try:
-            result = runtime.verify(slug)
+            result = runtime.verify(slug, spec.enable_sse)
             verify_cache[slug] = (time.monotonic(), result)
             return result
         except Exception as error:
@@ -953,6 +991,10 @@ def create_app(
         if spec is None or not (
             accepts_mcp_access_key(spec, request.headers.get("x-mcp-access-key")) or admin_proxy
         ):
+            raise HTTPException(status_code=404, detail="服务不存在")
+        # A service created without SSE has no SSE container to talk to; answer
+        # like any other unknown route instead of proxying to a dead target.
+        if transport in {"sse", "message"} and not spec.enable_sse:
             raise HTTPException(status_code=404, detail="服务不存在")
         return await forward_mcp(slug, transport, request)
 

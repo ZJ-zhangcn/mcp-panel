@@ -1619,7 +1619,7 @@
     <div class="dialog-head">
       <div>
         <h2 id="dialog-title">新增 MCP 服务</h2>
-        <p class="dialog-subtitle" id="dialog-subtitle">创建后会得到专属的远程 Streamable HTTP 和 SSE 地址。</p>
+        <p class="dialog-subtitle" id="dialog-subtitle">创建后会得到专属的远程 Streamable HTTP 地址，可选同时提供 SSE。</p>
       </div>
       <button class="icon-close" type="button" id="close-dialog" aria-label="关闭">×</button>
     </div>
@@ -1664,6 +1664,11 @@
       <label class="switch">
         <input id="stateful" type="checkbox" checked>
         <span>保持 MCP 会话（推荐）</span>
+      </label>
+
+      <label class="switch">
+        <input id="enable-sse" type="checkbox" checked>
+        <span>同时提供 SSE 兼容地址（关闭可减少一个容器）</span>
       </label>
 
       <p class="dialog-notice" id="form-notice" role="status" aria-live="polite"></p>
@@ -2031,7 +2036,7 @@
       $('import-section').hidden = false;
       $('import-section').open = false;
       $('dialog-title').textContent = '新增 MCP 服务';
-      $('dialog-subtitle').textContent = '创建后会得到专属的远程 Streamable HTTP 和 SSE 地址。';
+      $('dialog-subtitle').textContent = '创建后会得到专属的远程 Streamable HTTP 地址，可选同时提供 SSE。';
       $('env-hint').textContent = 'KEY=value，每行一个；也兼容 JSON 对象。创建时会写入全部表单内容。';
       $('save-server').textContent = '创建并启动';
       setFormNotice('填写必填项后点击“创建并启动”，回执与错误会直接显示在这里。');
@@ -2046,6 +2051,7 @@
       $('command').value = item.runtime;
       $('args').value = item.arguments.join('\n');
       $('stateful').checked = item.stateful;
+      $('enable-sse').checked = item.enable_sse !== false;
       $('env').value = Object.entries(item.environment || {})
         .map(([key, value]) => `${key}=${value}`)
         .join('\n');
@@ -2330,7 +2336,10 @@
         endpointsGroup.className = 'endpoints-group';
 
         const streamableBlock = buildEndpointBlock(item, 'Streamable HTTP 地址', item.endpoint, '远程 MCP 地址');
-        const sseBlock = buildEndpointBlock(item, 'SSE 兼容地址', item.sse_endpoint, 'SSE 兼容地址');
+        // A service can run without SSE; its address is then absent from the API.
+        const sseBlock = item.sse_endpoint
+          ? buildEndpointBlock(item, 'SSE 兼容地址', item.sse_endpoint, 'SSE 兼容地址')
+          : null;
 
         // Key visibility + copy JSON quick row inside Streamable header
         const headerTools = document.createElement('div');
@@ -2353,7 +2362,7 @@
           }
           syncKeyBtn();
           streamableBlock.updateUrlDisplay();
-          sseBlock.updateUrlDisplay();
+          if (sseBlock) sseBlock.updateUrlDisplay();
         };
 
         const copyJsonBtn = document.createElement('button');
@@ -2372,7 +2381,8 @@
 
         headerTools.append(toggleKeyBtn, copyJsonBtn);
         streamableBlock.block.querySelector('.endpoint-head').append(headerTools);
-        endpointsGroup.append(streamableBlock.block, sseBlock.block);
+        endpointsGroup.append(streamableBlock.block);
+        if (sseBlock) endpointsGroup.append(sseBlock.block);
 
         // Footer & Actions
         const foot = document.createElement('div');
@@ -2790,6 +2800,7 @@
         args,
         env: $('env').value,
         stateful: $('stateful').checked,
+        enable_sse: $('enable-sse').checked,
       };
     };
 
@@ -2819,7 +2830,11 @@
           body: JSON.stringify(payload),
         });
         closeDialog();
-        setNotice(current ? `已更新 ${result.name}，地址保持不变。` : `已启动 ${result.name}：${result.endpoint}`);
+        setNotice(
+          current
+            ? `已更新 ${result.name}，地址保持不变${result.enable_sse ? '' : '（SSE 容器已停用）'}。`
+            : `已启动 ${result.name}：${result.endpoint}`,
+        );
         await load();
       } catch (error) {
         if (!error.unauthenticated) setFormNotice(error.message || '请求失败', 'error');
