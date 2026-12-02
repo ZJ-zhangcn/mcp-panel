@@ -26,8 +26,31 @@ def test_docker_runtime_reconciles_orphan_containers_on_startup():
             assert filters == {"label": ["mcp-panel.managed=true"]}
             return [orphan, candidate, previous, kept, unmanaged]
 
+    class Volume:
+        def __init__(self, slug, name):
+            # Mirrors docker-py's Volume model, which exposes labels only through
+            # the raw API payload, never as an attribute.
+            self.attrs = {"Labels": {"mcp-panel.managed": "true", "mcp-panel.slug": slug}}
+            self.name = name
+            self.removed = False
+
+        def remove(self, force):
+            assert force is True
+            self.removed = True
+
+    orphan_volume = Volume("gone-service", "mcp-managed-gone-service-streamable-http-cache")
+    kept_volume = Volume("live-service", "mcp-managed-live-service-streamable-http-cache")
+    unmanaged_volume = Volume("other", "unrelated-volume")
+    unmanaged_volume.attrs = {}
+
+    class Volumes:
+        def list(self, filters):
+            assert filters == {"label": ["mcp-panel.managed=true"]}
+            return [orphan_volume, kept_volume, unmanaged_volume]
+
     class Client:
         containers = Containers()
+        volumes = Volumes()
 
     DockerRuntime(client=Client()).reconcile({"live-service"})
 
@@ -36,6 +59,11 @@ def test_docker_runtime_reconciles_orphan_containers_on_startup():
     assert previous.removed is True
     assert kept.removed is False
     assert unmanaged.removed is False
+    # Cache volumes outlive containers, so the orphaned service's volume has to
+    # be dropped explicitly; the running service keeps its cache.
+    assert orphan_volume.removed is True
+    assert kept_volume.removed is False
+    assert unmanaged_volume.removed is False
 
 
 def test_docker_runtime_status_checks_both_transport_containers():
@@ -90,10 +118,21 @@ def test_docker_runtime_creates_an_isolated_restartable_mcp_container(monkeypatc
         def run(self, image, **kwargs):
             self.runs.append((image, kwargs))
 
+    class Volumes:
+        def __init__(self):
+            self.created = []
+
+        def get(self, name):
+            raise __import__("docker").errors.NotFound("missing")
+
+        def create(self, name, labels):
+            self.created.append(name)
+
     class Client:
         def __init__(self):
             self.networks = Networks()
             self.containers = Containers()
+            self.volumes = Volumes()
 
     client = Client()
     runtime = DockerRuntime(client=client)
@@ -148,11 +187,12 @@ def test_docker_runtime_creates_an_isolated_restartable_mcp_container(monkeypatc
     assert options["security_opt"] == ["no-new-privileges:true"]
     assert options["pids_limit"] == 256
     assert options["read_only"] is True
-    assert options["tmpfs"] == {
-        "/tmp": "rw,exec,nosuid,nodev,size=64m",
-        "/root/.npm": "rw,exec,nosuid,nodev,size=192m",
-        "/root/.cache": "rw,exec,nosuid,nodev,size=192m",
-    }
+    assert options["tmpfs"] == {"/tmp": "rw,exec,nosuid,nodev,size=64m"}
+    # The package caches live on named volumes so a restart reuses them.
+    assert [(mount["Type"], mount["Source"], mount["Target"]) for mount in options["mounts"]] == [
+        ("volume", "mcp-managed-github-streamable-http-npm-cache", "/root/.npm"),
+        ("volume", "mcp-managed-github-streamable-http-uv-cache", "/root/.cache"),
+    ]
     sse_image, sse_options = client.containers.runs[1]
     assert sse_image == sse_launch.image
     assert sse_options["name"] == "mcp-managed-github-sse"
@@ -160,6 +200,17 @@ def test_docker_runtime_creates_an_isolated_restartable_mcp_container(monkeypatc
     assert sse_options["environment"] == {"GITHUB_TOKEN": "private"}
     for key in ("cap_drop", "security_opt", "pids_limit", "read_only", "tmpfs"):
         assert sse_options[key] == options[key]
+    # The two transports of one service never share a cache directory.
+    assert {mount["Source"] for mount in sse_options["mounts"]} == {
+        "mcp-managed-github-sse-npm-cache",
+        "mcp-managed-github-sse-uv-cache",
+    }
+    assert sorted(client.volumes.created) == [
+        "mcp-managed-github-sse-npm-cache",
+        "mcp-managed-github-sse-uv-cache",
+        "mcp-managed-github-streamable-http-npm-cache",
+        "mcp-managed-github-streamable-http-uv-cache",
+    ]
 
 
 def test_docker_runtime_skips_the_sse_container_when_it_is_disabled(monkeypatch):
@@ -176,10 +227,18 @@ def test_docker_runtime_skips_the_sse_container_when_it_is_disabled(monkeypatch)
         def run(self, image, **kwargs):
             self.runs.append((image, kwargs))
 
+    class Volumes:
+        def get(self, name):
+            raise __import__("docker").errors.NotFound("missing")
+
+        def create(self, name, labels):
+            return name
+
     class Client:
         def __init__(self):
             self.networks = Networks()
             self.containers = Containers()
+            self.volumes = Volumes()
 
     client = Client()
     runtime = DockerRuntime(client=client)
@@ -261,11 +320,33 @@ def test_docker_runtime_removes_the_old_sse_container_when_sse_is_disabled(monke
             self.candidates.append(container)
             return container
 
+    class Volumes:
+        def __init__(self):
+            self.removed = []
+
+        def get(self, name):
+            client = self
+
+            class Volume:
+                def __init__(self, volume_name):
+                    self.name = volume_name
+
+                def remove(self, force):
+                    assert force is True
+                    client.removed.append(self.name)
+
+            return Volume(name)
+
+        def create(self, name, labels):
+            return name
+
     class Client:
         def __init__(self):
             self.containers = Containers()
+            self.volumes = Volumes()
 
-    runtime = DockerRuntime(client=Client())
+    client = Client()
+    runtime = DockerRuntime(client=client)
     spec = ServerSpec("GitHub", "github", "npx", ["github-mcp"], {}, enable_sse=False)
     launch = Launch("supercorp/supergateway:3.4.3", ["--stdio", "npx -y github-mcp"], {})
     monkeypatch.setattr(runtime, "_verify_target", lambda target, **kwargs: {"status": "ready"})
@@ -277,13 +358,94 @@ def test_docker_runtime_removes_the_old_sse_container_when_sse_is_disabled(monke
     assert existing_sse.name == "mcp-managed-github-sse"
     assert ("remove", True) in existing_sse.actions
     assert ("remove", True) in existing_http.actions
+    # The SSE cache volumes would never be mounted again, so they are dropped too.
+    assert client.volumes.removed == [
+        "mcp-managed-github-sse-npm-cache",
+        "mcp-managed-github-sse-uv-cache",
+    ]
 
 
-def test_managed_container_tmpfs_covers_npm_uv_and_scratch_paths():
-    from app.runtime import MANAGED_TMPFS
+def test_docker_runtime_removes_cache_volumes_with_the_service():
+    from app.runtime import DockerRuntime
 
-    assert set(MANAGED_TMPFS) == {"/tmp", "/root/.npm", "/root/.cache"}
+    removed = []
+
+    class Volume:
+        def __init__(self, name):
+            self.name = name
+
+        def remove(self, force):
+            assert force is True
+            removed.append(self.name)
+
+    class Volumes:
+        def get(self, name):
+            return Volume(name)
+
+    class Containers:
+        def get(self, name):
+            raise __import__("docker").errors.NotFound("missing")
+
+    class Client:
+        containers = Containers()
+        volumes = Volumes()
+
+    DockerRuntime(client=Client()).remove("github")
+
+    assert removed == [
+        "mcp-managed-github-streamable-http-npm-cache",
+        "mcp-managed-github-streamable-http-uv-cache",
+        "mcp-managed-github-sse-npm-cache",
+        "mcp-managed-github-sse-uv-cache",
+    ]
+
+
+def test_docker_runtime_reuses_an_existing_cache_volume_instead_of_recreating_it():
+    from app.runtime import DockerRuntime
+
+    created = []
+
+    class Volume:
+        def __init__(self, name):
+            self.name = name
+
+    class Volumes:
+        def get(self, name):
+            return Volume(name)
+
+        def create(self, name, labels):
+            created.append((name, labels))
+            return Volume(name)
+
+    class Client:
+        volumes = Volumes()
+
+    runtime = DockerRuntime(client=Client())
+
+    runtime.ensure_volumes("github", "streamable-http")
+    # The volume already exists, so no create call reaches Docker.
+    assert created == []
+
+    assert runtime.cache_volume_names("github") == [
+        "mcp-managed-github-streamable-http-npm-cache",
+        "mcp-managed-github-streamable-http-uv-cache",
+        "mcp-managed-github-sse-npm-cache",
+        "mcp-managed-github-sse-uv-cache",
+    ]
+    assert runtime.cache_volume_names("github", "sse") == [
+        "mcp-managed-github-sse-npm-cache",
+        "mcp-managed-github-sse-uv-cache",
+    ]
+
+
+def test_managed_container_tmpfs_only_holds_scratch_files():
+    from app.runtime import MANAGED_CACHE_MOUNTS, MANAGED_TMPFS
+
+    assert set(MANAGED_TMPFS) == {"/tmp"}
     assert all("size=" in options for options in MANAGED_TMPFS.values())
+    # Package caches are persistent volumes, never tmpfs.
+    assert sorted(MANAGED_CACHE_MOUNTS.values()) == ["/root/.cache", "/root/.npm"]
+    assert not set(MANAGED_CACHE_MOUNTS.values()) & set(MANAGED_TMPFS)
 
 
 def _size_mb(value: str) -> int:
@@ -323,9 +485,14 @@ def test_docker_runtime_start_does_not_remove_existing_container_on_name_conflic
                 return self.existing
             raise __import__("docker").errors.NotFound("missing")
 
+    class Volumes:
+        def get(self, name):
+            return object()
+
     class Client:
         def __init__(self):
             self.containers = Containers()
+            self.volumes = Volumes()
 
     client = Client()
     runtime = DockerRuntime(client=client)
@@ -474,9 +641,17 @@ def test_docker_runtime_verifies_a_candidate_before_replacing_a_running_service(
         def list(self, all, filters):
             return list(self.by_name.values())
 
+    class Volumes:
+        def get(self, name):
+            return object()
+
+        def create(self, name, labels):
+            return name
+
     class Client:
         def __init__(self):
             self.containers = Containers()
+            self.volumes = Volumes()
 
     client = Client()
     runtime = DockerRuntime(client=client)
@@ -526,8 +701,16 @@ def test_docker_runtime_start_verifies_both_transports_and_removes_only_created_
             created.append(container)
             return container
 
+    class Volumes:
+        def get(self, name):
+            raise __import__("docker").errors.NotFound("missing")
+
+        def create(self, name, labels):
+            return name
+
     class Client:
         containers = Containers()
+        volumes = Volumes()
 
     runtime = DockerRuntime(client=Client())
     checked = []
@@ -567,8 +750,16 @@ def test_docker_runtime_start_removes_both_new_containers_when_verification_fail
             containers.append(container)
             return container
 
+    class Volumes:
+        def get(self, name):
+            raise __import__("docker").errors.NotFound("missing")
+
+        def create(self, name, labels):
+            return name
+
     class Client:
         containers = Containers()
+        volumes = Volumes()
 
     runtime = DockerRuntime(client=Client())
     checked = []
@@ -619,8 +810,16 @@ def test_docker_runtime_start_cleans_up_after_sse_verification_failure(monkeypat
             containers.append(container)
             return container
 
+    class Volumes:
+        def get(self, name):
+            raise __import__("docker").errors.NotFound("missing")
+
+        def create(self, name, labels):
+            return name
+
     class Client:
         containers = DockerContainers()
+        volumes = Volumes()
 
     runtime = DockerRuntime(client=Client())
     checks = []

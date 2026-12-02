@@ -247,6 +247,105 @@ def test_mcp_proxy_timeout_reads_a_positive_environment_override(monkeypatch):
     assert mcp_proxy_timeout_seconds() == 180.0
 
 
+def test_upstream_failures_map_to_the_status_a_client_can_act_on():
+    import httpx
+
+    from app.main import upstream_failure_response
+
+    # Container socket missing: it is booting, restarting or gone.
+    assert upstream_failure_response(httpx.ConnectError("refused")) == (
+        503,
+        "托管 MCP 容器未就绪，请稍后重试",
+    )
+    assert upstream_failure_response(httpx.ConnectTimeout("slow connect"))[0] == 503
+    # Connection pool exhausted by long-lived streams.
+    assert upstream_failure_response(httpx.PoolTimeout("pool"))[0] == 503
+    # Container up but no response headers in time.
+    assert upstream_failure_response(httpx.ReadTimeout("slow read")) == (
+        504,
+        "托管 MCP 响应超时，请稍后重试",
+    )
+    assert upstream_failure_response(httpx.WriteTimeout("slow write"))[0] == 504
+    # Anything else keeps the historical answer.
+    assert upstream_failure_response(httpx.RemoteProtocolError("bad framing")) == (
+        502,
+        "托管 MCP 暂时不可用",
+    )
+
+
+def test_proxy_answers_503_when_the_managed_container_is_not_reachable(tmp_path, monkeypatch, caplog):
+    import logging
+
+    import httpx
+
+    from app import main
+
+    class AsyncClient:
+        def __init__(self, **kwargs):
+            return None
+
+        def build_request(self, method, url, headers, content, params):
+            return {"method": method, "url": url}
+
+        async def send(self, _request, stream):
+            raise httpx.ConnectError("connection refused")
+
+        async def aclose(self):
+            return None
+
+    monkeypatch.setattr(main.httpx, "AsyncClient", AsyncClient)
+    client = authenticated_client(make_app(tmp_path, FakeRuntime()))
+    created = client.post(
+        "/api/servers", json={"name": "GitHub", "command": "npx", "args": ["github-mcp"]}
+    ).json()
+    headers = {"X-MCP-Access-Key": created["endpoint"].split("/")[-2]}
+
+    with caplog.at_level(logging.WARNING, logger="mcp-panel"):
+        response = client.post("/proxy/github/mcp", headers=headers)
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "托管 MCP 容器未就绪，请稍后重试"
+    # The failure leaves a trail naming the slug, transport, target and error type.
+    line = next(
+        record.getMessage() for record in caplog.records if "upstream request failed" in record.getMessage()
+    )
+    assert "slug=github" in line
+    assert "transport=mcp" in line
+    assert "target=http://streamable-github:8000" in line
+    assert "ConnectError" in line
+
+
+def test_proxy_answers_504_when_the_managed_container_times_out(tmp_path, monkeypatch):
+    import httpx
+
+    from app import main
+
+    class AsyncClient:
+        def __init__(self, **kwargs):
+            return None
+
+        def build_request(self, method, url, headers, content, params):
+            return {"method": method, "url": url}
+
+        async def send(self, _request, stream):
+            raise httpx.ReadTimeout("no response headers")
+
+        async def aclose(self):
+            return None
+
+    monkeypatch.setattr(main.httpx, "AsyncClient", AsyncClient)
+    client = authenticated_client(make_app(tmp_path, FakeRuntime()))
+    created = client.post(
+        "/api/servers", json={"name": "GitHub", "command": "npx", "args": ["github-mcp"]}
+    ).json()
+    headers = {"X-MCP-Access-Key": created["endpoint"].split("/")[-2]}
+
+    response = client.post("/proxy/github/mcp", headers=headers)
+
+    assert response.status_code == 504
+    assert response.json()["detail"] == "托管 MCP 响应超时，请稍后重试"
+
+
 def browser_client(app):
     # Loopback peer mirrors the real deployment: Nginx on the host connects to
     # the panel's loopback-bound port and overwrites X-Real-IP.

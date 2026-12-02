@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import json
+import logging
 import time
 from secrets import token_hex
 from typing import TYPE_CHECKING, Any
 
 import docker
 import httpx
+from docker.types import Mount
 
 if TYPE_CHECKING:
     from app.main import Launch, ServerSpec
@@ -14,14 +16,27 @@ if TYPE_CHECKING:
 NETWORK = "mcp-managed"
 CONTAINER_PREFIX = "mcp-managed-"
 
-# supergateway images run as root with HOME=/root; npx writes its cache under
-# ~/.npm and uvx writes under ~/.cache/uv.  A read-only root filesystem needs
-# those paths (plus /tmp for package/stdio servers' scratch files) writable.
-# tmpfs pages count against mem_limit, so the sizes stay below it.
+logger = logging.getLogger("mcp-panel")
+
+# supergateway images run as root with HOME=/root; package/stdio servers need a
+# writable scratch directory.  Only /tmp stays on tmpfs: it holds files that are
+# meaningless once the process exits.
 MANAGED_TMPFS = {
     "/tmp": "rw,exec,nosuid,nodev,size=64m",
-    "/root/.npm": "rw,exec,nosuid,nodev,size=192m",
-    "/root/.cache": "rw,exec,nosuid,nodev,size=192m",
+}
+# npx caches under ~/.npm and uvx under ~/.cache/uv.  Those caches go on named
+# volumes instead of tmpfs so a restarted container reuses the packages it
+# already downloaded: as tmpfs they were wiped on every restart, which forced a
+# full re-download (slow first request, connection errors while the port was
+# still closed) and their pages counted against mem_limit.  Each path gets its
+# own volume: caching tools own the whole directory, so sharing one volume
+# between npm and uv would let the two write over each other's layout.
+# Volumes are per transport, not per container, so a replacement candidate and
+# the container it replaces share a cache; npm's cacache and uv's cache are both
+# written atomically, so concurrent reads from the two are safe.
+MANAGED_CACHE_MOUNTS = {
+    "npm": "/root/.npm",
+    "uv": "/root/.cache",
 }
 MANAGED_PIDS_LIMIT = 256
 
@@ -43,6 +58,50 @@ class DockerRuntime:
     def sse_container_name(cls, slug: str) -> str:
         return f"{cls.container_name(slug)}-sse"
 
+    @classmethod
+    def cache_volume_name(cls, slug: str, transport: str, kind: str) -> str:
+        return f"{cls.container_name(slug)}-{transport}-{kind}-cache"
+
+    def ensure_volumes(self, slug: str, transport: str) -> None:
+        """Create the npx/uvx cache volumes a container binds to.
+
+        Volumes are addressed by name, so Docker only has to be told to create
+        them once; every later ``run`` reuses the populated cache.
+        """
+        for kind in MANAGED_CACHE_MOUNTS:
+            name = self.cache_volume_name(slug, transport, kind)
+            try:
+                self._docker().volumes.get(name)
+            except docker.errors.NotFound:
+                self._docker().volumes.create(name=name, labels={"mcp-panel.managed": "true", "mcp-panel.slug": slug})
+
+    def cache_volume_names(self, slug: str, transport: str | None = None) -> list[str]:
+        """Return the names of the cache volumes belonging to one service."""
+        transports = ("streamable-http", "sse") if transport is None else (transport,)
+        return [self.cache_volume_name(slug, item, kind) for item in transports for kind in MANAGED_CACHE_MOUNTS]
+
+    def remove_volumes(self, slug: str) -> None:
+        """Drop this service's cache volumes; called when the service is deleted."""
+        for name in self.cache_volume_names(slug):
+            self._remove_volume(name)
+
+    @staticmethod
+    def volume_labels(volume) -> dict[str, str]:
+        """Read a volume's labels.
+
+        docker-py's ``Volume`` model exposes only ``name``, so the labels have
+        to come from the raw API payload.
+        """
+        return volume.attrs.get("Labels") or {}
+
+    def _remove_volume(self, name: str) -> None:
+        try:
+            self._docker().volumes.get(name).remove(force=True)
+        except docker.errors.NotFound:
+            pass
+        except Exception:  # pragma: no cover - a stuck volume must not block deletion
+            logger.warning("failed to remove cache volume name=%s", name, exc_info=True)
+
     def ensure_network(self) -> None:
         try:
             self._docker().networks.get(NETWORK)
@@ -50,6 +109,11 @@ class DockerRuntime:
             self._docker().networks.create(NETWORK, driver="bridge")
 
     def _run(self, spec: ServerSpec, launch: Launch, name: str, transport: str):
+        self.ensure_volumes(spec.slug, transport)
+        mounts = [
+            Mount(target=path, source=self.cache_volume_name(spec.slug, transport, kind), type="volume")
+            for kind, path in MANAGED_CACHE_MOUNTS.items()
+        ]
         return self._docker().containers.run(
             launch.image,
             name=name,
@@ -65,6 +129,7 @@ class DockerRuntime:
             pids_limit=MANAGED_PIDS_LIMIT,
             read_only=True,
             tmpfs=MANAGED_TMPFS,
+            mounts=mounts,
             labels={"mcp-panel.managed": "true", "mcp-panel.slug": spec.slug, "mcp-panel.transport": transport},
         )
 
@@ -144,11 +209,17 @@ class DockerRuntime:
             raise
         self._remove_container(old)
         self._remove_container(old_sse)
+        if sse_launch is None:
+            # The service no longer runs an SSE container, so its cache volumes
+            # would never be mounted again.  Drop them instead of leaving them on disk.
+            for name in self.cache_volume_names(spec.slug, "sse"):
+                self._remove_volume(name)
         return self.status(spec.slug, spec.enable_sse)
 
     def remove(self, slug: str) -> None:
         for name in (self.container_name(slug), self.sse_container_name(slug)):
             self._remove_container(self._existing_container(name))
+        self.remove_volumes(slug)
 
     def status(self, slug: str, enable_sse: bool = True) -> str:
         names = (self.container_name(slug),)
@@ -196,6 +267,21 @@ class DockerRuntime:
             transient = "-candidate-" in container.name or "-previous-" in container.name
             if transient or (slug and slug not in known_slugs):
                 self._remove_container(container)
+        # Cache volumes outlive containers by design, so an orphaned service's
+        # volumes would otherwise linger forever.  Service deletion removes them
+        # eagerly; this catches a crash between the two steps.
+        try:
+            volumes = self._docker().volumes.list(filters={"label": ["mcp-panel.managed=true"]})
+        except Exception:  # pragma: no cover - a volume listing failure must not block startup
+            logger.warning("failed to list managed volumes during reconcile", exc_info=True)
+            return
+        for volume in volumes:
+            slug = self.volume_labels(volume).get("mcp-panel.slug", "")
+            if slug and slug not in known_slugs:
+                try:
+                    volume.remove(force=True)
+                except Exception:  # pragma: no cover
+                    logger.warning("failed to remove orphaned volume name=%s", volume.name, exc_info=True)
 
     def _verify_startup(self, http_target: str, sse_target: str | None) -> None:
         """Verify the started transports against one hard 45-second deadline."""

@@ -78,6 +78,23 @@ def mcp_session_timeout_ms() -> int:
     return value if value > 0 else MCP_SESSION_TIMEOUT_MS
 
 
+def upstream_failure_response(error: httpx.HTTPError) -> tuple[int, str]:
+    """Map a failed proxy request to the status a client can act on.
+
+    ``ConnectError`` means the container socket is not there (still booting,
+    restarting after an OOM kill, or removed), so the service is unavailable
+    rather than broken.  Timeouts mean the container is up but did not answer
+    in time.  Anything else keeps the historical 502.
+    """
+    if isinstance(error, (httpx.ConnectError, httpx.ConnectTimeout)):
+        return 503, "托管 MCP 容器未就绪，请稍后重试"
+    if isinstance(error, httpx.PoolTimeout):
+        return 503, "托管 MCP 连接已满，请稍后重试"
+    if isinstance(error, httpx.TimeoutException):
+        return 504, "托管 MCP 响应超时，请稍后重试"
+    return 502, "托管 MCP 暂时不可用"
+
+
 @dataclass(frozen=True)
 class ServerSpec:
     name: str
@@ -951,7 +968,20 @@ def create_app(
                 stream=True,
             )
         except httpx.HTTPError as error:
-            raise HTTPException(status_code=502, detail="托管 MCP 暂时不可用") from error
+            # Distinguish "the container is not there yet" from "it is there but
+            # slow": both used to collapse into one opaque 502, which made the
+            # most common failure (a container still booting, or restarting after
+            # an OOM kill) impossible to tell apart from a slow tool call.
+            logger.warning(
+                "upstream request failed slug=%s transport=%s target=%s error=%s: %s",
+                slug,
+                transport,
+                target,
+                type(error).__name__,
+                error,
+            )
+            status_code, detail = upstream_failure_response(error)
+            raise HTTPException(status_code=status_code, detail=detail) from error
 
         response_headers = {
             name: value
