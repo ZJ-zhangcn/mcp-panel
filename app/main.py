@@ -78,6 +78,26 @@ def mcp_session_timeout_ms() -> int:
     return value if value > 0 else MCP_SESSION_TIMEOUT_MS
 
 
+def startup_failure_detail(error: BaseException) -> str:
+    """Explain a failed create with the container's own output when we have it."""
+    return describe_verification_failure(error, "MCP 容器启动失败，请检查包名、参数和环境变量")
+
+
+def replace_failure_detail(error: BaseException) -> str:
+    """Explain a failed edit; the previous container keeps serving traffic."""
+    return describe_verification_failure(error, "新配置验证失败，原服务保持运行")
+
+
+def describe_verification_failure(error: BaseException, fallback: str) -> str:
+    # Imported lazily so app.main stays importable without the docker SDK
+    # (tests substitute a fake runtime everywhere except the runtime tests).
+    from app.runtime import StartupVerificationError
+
+    if isinstance(error, StartupVerificationError) and error.logs:
+        return f"{fallback}。容器输出：{error.logs[-600:]}"
+    return fallback
+
+
 def upstream_failure_response(error: httpx.HTTPError) -> tuple[int, str]:
     """Map a failed proxy request to the status a client can act on.
 
@@ -863,7 +883,7 @@ def create_app(
                 raise HTTPException(status_code=409, detail="该名称已存在") from error
             except Exception as error:
                 logger.exception("failed to create MCP service slug=%s", spec.slug)
-                raise HTTPException(status_code=502, detail="MCP 容器启动失败，请检查包名、参数和环境变量") from error
+                raise HTTPException(status_code=502, detail=startup_failure_detail(error)) from error
             return public_server(spec, status)
 
     @app.patch("/api/servers/{slug}")
@@ -888,7 +908,7 @@ def create_app(
                 )
             except Exception as error:
                 logger.exception("failed to replace MCP service slug=%s", slug)
-                raise HTTPException(status_code=502, detail="新配置验证失败，原服务保持运行") from error
+                raise HTTPException(status_code=502, detail=replace_failure_detail(error)) from error
             if not store.update(spec, status):
                 raise HTTPException(status_code=404, detail="服务不存在")
             verify_cache.pop(slug, None)

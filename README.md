@@ -207,6 +207,7 @@ uv run pytest -q
 - Docker Socket 等同于宿主机的高权限入口；只把它挂载给可信的面板部署。
 - 托管容器以加固模式启动：`cap_drop: ALL`、`no-new-privileges:true`、`read_only: true`、`pids_limit: 256`。`/tmp` 由 tmpfs 提供（仅存进程退出即失效的临时文件）；npx / uvx 的包缓存挂在每服务、每 transport、每缓存目录一个的 Docker 命名卷上（`mcp-managed-<slug>-<transport>-npm-cache`、`...-uv-cache`），重启时直接复用已下载的包，不再重新拉取，也不再占用 512 MiB 内存限额。删除服务或关闭 SSE 时会同步删除对应卷，面板启动时的 `reconcile` 也会清理孤儿卷。镜像升级后如 MCP 包需要新的可写路径，需同步调整 `app/runtime.py` 中的 `MANAGED_TMPFS` / `MANAGED_CACHE_MOUNTS`。
 - 代理失败按可操作的原因区分：容器不可达（未就绪、重启中、OOM 后重拉）返回 `503`，上游响应超时返回 `504`，其他上游错误返回 `502`，并记录 `slug`、transport、目标地址与异常类型。
+- 创建或编辑验证失败时，面板会先读取候选容器的输出（最后 40 行）写入面板日志，并把摘要附在返回给管理页的错误里，再删除候选容器。上游包不支持当前平台、启动即崩溃这类问题因此能直接看到原因，例如 `Unsupported platform: linux-x64`。
 - SSE 容器以静默日志模式启动，避免包含专属密钥的回调 URL 出现在启动日志中。
 - 公开地址中的专属密钥可直接访问对应服务；密钥泄露时用服务卡片上的「轮换密钥」按钮作废旧地址。
 - 管理会话支持服务端吊销：退出登录后旧 Cookie 即使被重放也会失效。

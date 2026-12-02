@@ -850,6 +850,132 @@ def test_docker_runtime_start_cleans_up_after_sse_verification_failure(monkeypat
     assert [container.removed for container in containers] == [True, True]
 
 
+def test_startup_failure_reports_the_container_output_before_removing_it(monkeypatch):
+    from app.runtime import DockerRuntime, StartupVerificationError
+
+    class Container:
+        def __init__(self, name):
+            self.name = name
+            self.removed = False
+
+        def logs(self, tail):
+            assert tail == 40
+            return (
+                b"stdout | Unsupported platform: linux-x64\n"
+                b"stdout | Supported: darwin-x64, darwin-arm64, win32-x64\n"
+            )
+
+        def remove(self, force):
+            assert force is True
+            self.removed = True
+
+    containers = []
+
+    class Containers:
+        def run(self, _image, **kwargs):
+            container = Container(kwargs["name"])
+            containers.append(container)
+            return container
+
+    class Volumes:
+        def get(self, name):
+            return object()
+
+    class Client:
+        containers = Containers()
+        volumes = Volumes()
+
+    runtime = DockerRuntime(client=Client())
+
+    def verify_target(target, **kwargs):
+        raise RuntimeError("服务未在 45 秒内完成 MCP 初始化")
+
+    monkeypatch.setattr(runtime, "_verify_target", verify_target)
+    spec = ServerSpec("GitHub", "github", "npx", ["github-mcp"], {})
+    launch = Launch("image", ["--stdio", "npx github-mcp"], {})
+
+    try:
+        runtime.start(spec, launch, None)
+    except StartupVerificationError as error:
+        assert "服务未在 45 秒内完成 MCP 初始化" in str(error)
+        # The package's own complaint is what makes the failure diagnosable.
+        assert "Unsupported platform: linux-x64" in str(error)
+        assert "Unsupported platform: linux-x64" in error.logs
+    else:
+        raise AssertionError("expected a StartupVerificationError")
+
+    # The container was still removed even though the error carries its logs.
+    assert [container.removed for container in containers] == [True]
+
+
+def test_replace_failure_keeps_the_running_service_and_reports_candidate_output(monkeypatch):
+    from app.runtime import DockerRuntime, StartupVerificationError
+
+    class Container:
+        def __init__(self, name):
+            self.name = name
+            self.removed = False
+
+        def logs(self, tail):
+            return b"stdout | Unsupported platform: linux-x64\n"
+
+        def remove(self, force):
+            self.removed = True
+
+        def rename(self, name):
+            raise AssertionError("a failed candidate must never be swapped in")
+
+    running = Container("mcp-managed-github")
+
+    class Containers:
+        def __init__(self):
+            self.candidates = []
+
+        def run(self, _image, **kwargs):
+            container = Container(kwargs["name"])
+            self.candidates.append(container)
+            return container
+
+        def get(self, name):
+            if name == "mcp-managed-github":
+                return running
+            raise __import__("docker").errors.NotFound("missing")
+
+        def list(self, all, filters):
+            return [running]
+
+    class Volumes:
+        def get(self, name):
+            return object()
+
+    class Client:
+        def __init__(self):
+            self.containers = Containers()
+            self.volumes = Volumes()
+
+    client = Client()
+    runtime = DockerRuntime(client=client)
+
+    def verify_sse(target, **kwargs):
+        raise RuntimeError("SSE 服务未在 45 秒内就绪")
+
+    monkeypatch.setattr(runtime, "_verify_target", lambda target, **kwargs: {"status": "ready"})
+    monkeypatch.setattr(runtime, "_verify_health", verify_sse)
+    spec = ServerSpec("GitHub", "github", "npx", ["github-mcp"], {}, enable_sse=True)
+    launch = Launch("image", ["--stdio", "npx github-mcp"], {})
+
+    try:
+        runtime.replace(spec, launch, launch)
+    except StartupVerificationError as error:
+        assert "Unsupported platform: linux-x64" in str(error)
+    else:
+        raise AssertionError("expected the SSE verification failure")
+
+    # Both candidates are cleaned up; the live container is untouched.
+    assert [container.removed for container in client.containers.candidates] == [True, True]
+    assert running.removed is False
+
+
 def test_startup_verification_shares_one_45_second_deadline(monkeypatch):
     from app.runtime import DockerRuntime
 

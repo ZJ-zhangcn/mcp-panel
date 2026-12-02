@@ -346,6 +346,23 @@ def test_proxy_answers_504_when_the_managed_container_times_out(tmp_path, monkey
     assert response.json()["detail"] == "托管 MCP 响应超时，请稍后重试"
 
 
+def test_startup_failure_detail_carries_the_container_output():
+    from app.main import replace_failure_detail, startup_failure_detail
+    from app.runtime import StartupVerificationError
+
+    error = StartupVerificationError(
+        "服务未在 45 秒内完成 MCP 初始化", "Unsupported platform: linux-x64"
+    )
+
+    assert "原服务保持运行" in replace_failure_detail(error)
+    assert "Unsupported platform: linux-x64" in replace_failure_detail(error)
+    assert "MCP 容器启动失败" in startup_failure_detail(error)
+
+    # A plain error keeps the original wording: no misleading empty detail.
+    assert startup_failure_detail(RuntimeError("boom")) == "MCP 容器启动失败，请检查包名、参数和环境变量"
+    assert replace_failure_detail(RuntimeError("boom")) == "新配置验证失败，原服务保持运行"
+
+
 def browser_client(app):
     # Loopback peer mirrors the real deployment: Nginx on the host connects to
     # the panel's loopback-bound port and overwrites X-Real-IP.

@@ -18,6 +18,20 @@ CONTAINER_PREFIX = "mcp-managed-"
 
 logger = logging.getLogger("mcp-panel")
 
+
+class StartupVerificationError(RuntimeError):
+    """A managed container started but never completed the MCP handshake.
+
+    Carries the container's own output so the panel can report the real cause
+    (a package that does not support this platform, a crash on boot) instead of
+    only "the handshake timed out".
+    """
+
+    def __init__(self, message: str, logs: str = ""):
+        super().__init__(message)
+        self.logs = logs
+
+
 # supergateway images run as root with HOME=/root; package/stdio servers need a
 # writable scratch directory.  Only /tmp stays on tmpfs: it holds files that are
 # meaningless once the process exits.
@@ -140,16 +154,17 @@ class DockerRuntime:
             if sse_launch is not None:
                 created.append(self._run(spec, sse_launch, self.sse_container_name(spec.slug), "sse"))
             self._verify_startup(self.target(spec.slug), self.sse_target(spec.slug) if sse_launch else None)
-        except Exception:
+        except Exception as error:
             # Only remove containers created by this attempt.  A name conflict
             # must never delete an already-running service with the same slug.
             # Cleanup failures must not hide the startup failure or stop cleanup.
+            logs = self._report_startup_failure(spec.slug, created, error)
             for container in created:
                 try:
                     self._remove_container(container)
                 except Exception:
                     pass
-            raise
+            raise self._startup_error(error, logs) from error
         return "starting"
 
     def _existing_container(self, name: str):
@@ -166,6 +181,56 @@ class DockerRuntime:
             except docker.errors.NotFound:
                 pass
 
+    @staticmethod
+    def _container_logs(container, tail: int = 40) -> str:
+        """Return the container's last log lines, or an empty string.
+
+        Called right before a failed candidate is deleted: once the container
+        is gone its output is unrecoverable, and for a stdio MCP that output is
+        the only place the real cause appears (a missing platform binary, a bad
+        package name, a crash on startup) as opposed to the generic "the MCP
+        handshake never completed" the verifier raises.
+        """
+        if container is None:
+            return ""
+        try:
+            output = container.logs(tail=tail)
+        except Exception:  # pragma: no cover - logging must never mask the failure
+            return ""
+        if isinstance(output, bytes):
+            return output.decode("utf-8", "replace").strip()
+        return str(output).strip()
+
+    def _report_startup_failure(self, slug: str, containers, error: BaseException) -> str:
+        """Log why a candidate container never became ready.
+
+        Returns the combined container output (possibly empty).  This must not
+        raise: the caller still has to delete the failed containers, so it wraps
+        the original error after cleanup.
+        """
+        chunks = [
+            f"[{getattr(container, 'name', '?')}]\n{logs}"
+            for container in containers
+            if (logs := self._container_logs(container))
+        ]
+        combined = "\n".join(chunks)
+        if combined:
+            logger.warning(
+                "candidate container failed slug=%s error=%s\n--- container output ---\n%s",
+                slug,
+                error,
+                combined,
+            )
+        return combined
+
+    @staticmethod
+    def _startup_error(error: BaseException, logs: str) -> BaseException:
+        """Attach the container output to the failure the panel will report."""
+        if not logs:
+            return error
+        summary = " ".join(logs.split())[:400]
+        return StartupVerificationError(f"{error}；容器输出：{summary}", logs)
+
     def replace(self, spec: ServerSpec, launch: Launch, sse_launch: Launch | None) -> str:
         final_name = self.container_name(spec.slug)
         sse_final_name = self.sse_container_name(spec.slug)
@@ -173,17 +238,20 @@ class DockerRuntime:
         candidate_name = f"{final_name}-candidate-{suffix}"
         sse_candidate_name = f"{sse_final_name}-candidate-{suffix}"
         candidate = self._run(spec, launch, candidate_name, "streamable-http")
+        sse_candidate = None
         try:
             self._verify_target(self.target_for_name(candidate_name))
-            sse_candidate = (
-                self._run(spec, sse_launch, sse_candidate_name, "sse") if sse_launch is not None else None
-            )
-            if sse_candidate is not None:
+            if sse_launch is not None:
+                sse_candidate = self._run(spec, sse_launch, sse_candidate_name, "sse")
                 self._verify_health(self.target_for_name(sse_candidate_name))
-        except Exception:
+        except Exception as error:
+            # Hold the objects this attempt created instead of looking them up
+            # again: a container that existed before this call is not ours to
+            # delete, and a lookup can miss a container that is already gone.
+            logs = self._report_startup_failure(spec.slug, [candidate, sse_candidate], error)
             self._remove_container(candidate)
-            self._remove_container(self._existing_container(sse_candidate_name))
-            raise
+            self._remove_container(sse_candidate)
+            raise self._startup_error(error, logs) from error
 
         old = self._existing_container(final_name)
         old_sse = self._existing_container(sse_final_name)
